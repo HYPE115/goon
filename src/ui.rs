@@ -73,6 +73,7 @@ const WS_MINIMIZEBOX: u32 = 0x0002_0000;
 const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
 const WS_THICKFRAME: u32 = 0x0004_0000;
 const WS_CLIPCHILDREN: u32 = 0x0200_0000;
+const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
 const WS_POPUP: u32 = 0x8000_0000;
 const WS_EX_APPWINDOW: u32 = 0x0004_0000;
 const WS_OVERLAPPEDWINDOW: u32 =
@@ -184,6 +185,8 @@ const VK_MENU: i32 = 18;
 const VK_SPACE: i32 = 32;
 const VK_RETURN: i32 = 13;
 
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 
@@ -2110,6 +2113,11 @@ fn titlebar_hit(state: &WindowState, x: i32, y: i32, width: i32) -> i32 {
         if x >= minimize_left {
             return 0;
         }
+    } else {
+        let minimize_left = close_left - TITLEBAR_BUTTON_WIDTH;
+        if x >= minimize_left {
+            return 0;
+        }
     }
     -1
 }
@@ -2140,12 +2148,19 @@ fn paint_titlebar(dc: HDC, hwnd: Handle, rect: &RECT, state: &WindowState, title
         DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
     );
     line_raw(dc, 0, height - 1, width, height - 1, theme.border, 1);
-    let mut button = 0;
-    while button < 3 {
-        if button > 0 && !state.resizable {
-            break;
+    // Draw from right to left: close, maximize, minimize. This matches
+    // titlebar_hit, so the glyph under the pointer triggers its own action.
+    let order = [2, 1, 0];
+    let mut slot = 0;
+    let mut index = 0;
+    while index < 3 {
+        let button = order[index];
+        index += 1;
+        if button == 1 && !state.resizable {
+            continue;
         }
-        let left = width - TITLEBAR_BUTTON_WIDTH * (button + 1);
+        let left = width - TITLEBAR_BUTTON_WIDTH * (slot + 1);
+        slot += 1;
         if left < 0 {
             break;
         }
@@ -2199,7 +2214,6 @@ fn paint_titlebar(dc: HDC, hwnd: Handle, rect: &RECT, state: &WindowState, title
                 line_raw(dc, cx + 5, cy - 5, cx - 5, cy + 5, glyph, 1);
             }
         }
-        button += 1;
     }
 }
 
@@ -2753,14 +2767,30 @@ fn add_control(
     ensure_classes()?;
 
     let (class, mut style) = match kind {
-        ControlKind::Label => ("STATIC", WS_CHILD | WS_VISIBLE | SS_NOPREFIX),
-        ControlKind::Input => ("EDIT", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL),
+        ControlKind::Label => (
+            "STATIC",
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_NOPREFIX,
+        ),
+        ControlKind::Input => (
+            "EDIT",
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | ES_AUTOHSCROLL,
+        ),
         ControlKind::Log => (
             "EDIT",
-            WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL,
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_CLIPSIBLINGS
+                | ES_MULTILINE
+                | ES_AUTOVSCROLL
+                | ES_READONLY
+                | WS_VSCROLL,
         ),
-        ControlKind::Canvas => (CANVAS_CLASS, WS_CHILD | WS_VISIBLE),
-        _ => (WIDGET_CLASS, WS_CHILD | WS_VISIBLE),
+        ControlKind::Canvas => (CANVAS_CLASS, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS),
+        ControlKind::Panel => (
+            WIDGET_CLASS,
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+        ),
+        _ => (WIDGET_CLASS, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS),
     };
     if matches!(
         kind,
@@ -2795,6 +2825,20 @@ fn add_control(
     };
     if hwnd == 0 {
         return Err(last_error("create control"));
+    }
+
+    // Keep creation order as stacking order: a panel created first must stay
+    // behind the widgets placed on top of it.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            0,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
     }
 
     let font = window_font(parent);
