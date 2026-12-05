@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Builtins — GOON manual</title>
+  <meta name="description" content="GOON builtin reference: output, collections, strings, math, files, processes, graphics, modules and diagnostics.">
+  <meta name="theme-color" content="#0b0c09">
+  <script>try{var t=localStorage.getItem("goon-manual-theme-v2");if(t==="paper")document.documentElement.dataset.theme="paper";}catch(e){}</script>
+  <link rel="icon" href="assets/goose.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="masthead">
+    <div class="wrap masthead-inner">
+      <a class="brand" href="index.html" aria-label="GOON home">
+        <span class="brand-mark" aria-hidden="true"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><path d="M12 36c0-10 3-15 9-19" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"/><circle cx="26" cy="13" r="6" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M31.5 11.5 38 13l-6.5 1.5Z" fill="currentColor"/><rect x="23.6" y="10.4" width="2.6" height="2.6" fill="currentColor"/><path d="M8 36h24" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"/></svg></span>
+        <span class="brand-name">GOON</span>
+        <span class="brand-version">v0.1.0</span>
+      </a>
+      <nav class="topnav" aria-label="Primary">
+        <a href="learn.html">Learn</a>
+        <a href="language.html">Language</a>
+        <a href="builtins.html" aria-current="page">Builtins</a>
+        <a href="interface.html">Interface</a>
+        <a href="toolchain.html">Toolchain</a>
+      </nav>
+      <div class="masthead-tools">
+        <button class="icon-button" type="button" data-search-open aria-label="Open search">Search <kbd>/</kbd></button>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-label="Toggle color theme">
+          <span class="theme-dot" aria-hidden="true"></span><span data-theme-label>Paper</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap docs-shell">
+    <aside class="docs-sidebar">
+      <div class="side-group">
+        <p class="sidebar-label">Manual</p>
+        <a class="side-link" href="learn.html">Learn</a>
+        <a class="side-link" href="language.html">Language</a>
+        <a class="side-link active" href="builtins.html">Builtins</a>
+        <a class="side-link" href="interface.html">Interface</a>
+        <a class="side-link" href="toolchain.html">Toolchain</a>
+      </div>
+      <div class="side-group">
+        <p class="sidebar-label">Elsewhere</p>
+        <a class="side-link" href="index.html">Home</a>
+        <a class="side-link" href="https://github.com/HYPE115/goon" rel="noopener">Repository ↗</a>
+      </div>
+    </aside>
+
+    <main class="prose" id="main">
+      <div class="page-head">
+        <p class="page-kicker">Manual <span>/</span> Builtins</p>
+        <h1>Builtins</h1>
+        <p class="page-deck">
+          The native vocabulary: collections, strings, math, the filesystem,
+          processes, HTTP, graphics, modules, permissions and diagnostics. Many
+          functions have short aliases.
+        </p>
+      </div>
+
+      <h2 id="groups">Builtin groups</h2>
+      <table>
+        <thead>
+          <tr><th>Group</th><th>Functions</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Output</td><td><code>print</code>/<code>println</code>, <code>write</code>, <code>writeErr</code>/<code>eprint</code>, <code>eprintln</code></td></tr>
+          <tr><td>Collections</td><td><code>len</code>/<code>size</code>/<code>length</code>, <code>push</code>/<code>append</code>, <code>pop</code>, <code>insert</code>, <code>keys</code>, <code>values</code>, <code>has</code>, <code>delete</code>, <code>contains</code>/<code>includes</code>, <code>sort</code>, <code>reverse</code>, <code>join</code>, <code>indexOf</code>/<code>find</code>, <code>slice</code></td></tr>
+          <tr><td>Conversion</td><td><code>type</code>/<code>typeof</code>, <code>str</code>/<code>string</code>, <code>num</code>/<code>number</code>, <code>int</code>/<code>trunc</code>, <code>ord</code>/<code>charCode</code>, <code>chr</code>/<code>fromCharCode</code>, <code>jsonParse</code>, <code>jsonStringify</code></td></tr>
+          <tr><td>Strings</td><td><code>split</code>, <code>replace</code>, <code>upper</code>/<code>uppercase</code>, <code>lower</code>/<code>lowercase</code>, <code>trim</code>, <code>startsWith</code>, <code>endsWith</code></td></tr>
+          <tr><td>Math</td><td><code>range</code>, <code>abs</code>, <code>min</code>, <code>max</code>, <code>round</code>, <code>floor</code>, <code>ceil</code>, <code>sqrt</code>, <code>pow</code>, <code>sin</code>, <code>cos</code>, <code>tan</code>, <code>asin</code>, <code>acos</code>, <code>atan</code>, <code>atan2</code>, <code>log</code>, <code>log2</code>, <code>log10</code>, <code>exp</code>, <code>clamp</code>, <code>hypot</code>, <code>sign</code>, <code>isNaN</code>, <code>isFinite</code>, <code>random</code></td></tr>
+          <tr><td>System / FS</td><td><code>clock</code>/<code>time</code>, <code>sleep</code>, <code>args</code>, <code>exePath</code>, <code>scriptPath</code>, <code>cwd</code>, <code>chdir</code>/<code>cd</code>, <code>readFile</code>, <code>writeFile</code>, <code>copyFile</code>/<code>cp</code>, <code>fileExists</code>, <code>readDir</code>, <code>mkdir</code>, <code>mkdirAll</code>, <code>removeFile</code>/<code>rm</code>, <code>removeDir</code>/<code>rmdir</code>, <code>rename</code>/<code>moveFile</code>, <code>getEnv</code>, <code>envVars</code></td></tr>
+          <tr><td>Process / Net</td><td><code>exec</code>/<code>runCommand</code>, <code>httpRequest</code>/<code>fetch</code></td></tr>
+          <tr><td>Graphics (2D)</td><td><code>gfxCreate</code>/<code>canvas</code>, <code>gfxWidth</code>, <code>gfxHeight</code>, <code>gfxClear</code>, <code>gfxSet</code>, <code>gfxGet</code>, <code>gfxLine</code>, <code>gfxRect</code>, <code>gfxFillRect</code>, <code>gfxCircle</code>, <code>gfxFillCircle</code>, <code>gfxSave</code></td></tr>
+          <tr><td>GUI (Win32)</td><td><code>uiWindow</code>, <code>uiWindowStyled</code>/<code>uiWindowEx</code>, <code>uiTheme</code>, <code>uiLabel</code>, <code>uiInput</code>, <code>uiText</code>/<code>uiLog</code>, <code>uiCheckbox</code>, <code>uiButton</code>, <code>uiPanel</code>, <code>uiCanvas</code>, <code>uiProgress</code>, <code>uiStyle</code>, <code>uiSetText</code>, <code>uiGetText</code>, <code>uiSetChecked</code>, <code>uiChecked</code>, <code>uiSetProgress</code>, <code>uiSetEnabled</code>, <code>uiSetFocus</code>, <code>uiSetFont</code>, <code>uiClick</code>, <code>uiMove</code>, <code>uiSetVisible</code>, <code>uiSetCursor</code>, <code>uiInvalidate</code>, <code>uiSetTimer</code>, <code>uiStopTimer</code>, <code>uiMinimize</code>, <code>uiMaximize</code>, <code>uiRestore</code>, <code>uiContentSize</code>, <code>uiScreenSize</code>, <code>uiDpi</code>, <code>uiClose</code>, <code>uiRun</code>, <code>uiMessage</code>, <code>uiError</code>, <code>uiAsk</code>, <code>uiChooseFolder</code>, <code>uiChooseFile</code>, <code>uiSaveFile</code>, <code>uiOpenUrl</code>, <code>uiSetClipboard</code>, <code>uiGetClipboard</code></td></tr>
+          <tr><td>UI drawing</td><td><code>uiDrawClear</code>, <code>uiFillRect</code>, <code>uiDrawRect</code>, <code>uiFillRoundRect</code>, <code>uiDrawRoundRect</code>, <code>uiDrawLine</code>, <code>uiDrawCircle</code>, <code>uiFillCircle</code>, <code>uiDrawEllipse</code>, <code>uiFillEllipse</code>, <code>uiDrawText</code>, <code>uiTextSize</code>, <code>uiDrawGradient</code>, <code>uiDrawImage</code></td></tr>
+          <tr><td>Modules</td><td><code>import</code>/<code>require</code></td></tr>
+          <tr><td>Permissions</td><td><code>perm</code>/<code>permission</code>, <code>permissions</code>, <code>ring</code>, <code>setRing</code>, <code>grant</code>/<code>grantPerm</code>, <code>revoke</code>/<code>revokePerm</code>, <code>sandbox</code>/<code>dropPrivileges</code>, <code>isAdmin</code>, <code>requirePerm</code>/<code>needPerm</code></td></tr>
+          <tr><td>Diagnostics</td><td><code>error</code>, <code>assert</code>, <code>try</code></td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="math">Numbers and constants</h2>
+      <p>
+        Math constants are <code>PI</code>, <code>E</code>, <code>TAU</code>,
+        <code>INFINITY</code> and <code>NAN</code>. Ring constants are
+        <code>RING_KERNEL</code> (0), <code>RING_SYSTEM</code> (1),
+        <code>RING_USER</code> (2) and <code>RING_SANDBOX</code> (3).
+      </p>
+      <ul>
+        <li><code>range</code> accepts one to three arguments: <code>range(stop)</code>, <code>range(start, stop)</code>, <code>range(start, stop, step)</code>.</li>
+        <li><code>min</code> and <code>max</code> accept several numbers or a single list of numbers.</li>
+        <li><code>random()</code> returns a number in <code>[0, 1)</code>; <code>random(bound)</code> returns an integer in <code>[0, bound)</code>.</li>
+        <li><code>clamp(value, low, high)</code> and <code>hypot(x, y)</code> follow the usual definitions.</li>
+      </ul>
+
+      <h2 id="collections">Collections and strings</h2>
+      <p>
+        <code>sort</code> returns a sorted copy and optionally takes a
+        comparator function returning a negative number, zero, or a positive
+        number. <code>join</code>, <code>split</code>, <code>replace</code>,
+        <code>trim</code>, <code>upper</code> and <code>lower</code> cover the
+        common string work; the <code>strings</code> module has the rest.
+      </p>
+      <figure class="code" data-label="collections">
+        <pre><code>let nums = [3, 1, 4, 1, 5];
+print(sort(nums));
+print(sort(nums, function(a, b) { return b - a; }));  // descending
+print(join(["a", "b", "c"], "-"));
+print(split("one two three", " "));</code></pre>
+      </figure>
+
+      <h2 id="system">Files, processes and environment</h2>
+      <p>
+        <code>exec(command, [args...])</code> returns
+        <code>{ok, status, stdout, stderr}</code>. <code>httpRequest(url)</code>
+        or <code>httpRequest({url, method, headers, body, timeout})</code>
+        performs an HTTP/1.1 request and returns
+        <code>{ok, status, body, headers}</code>. HTTPS is not built in; use
+        <code>exec("curl", ...)</code> for HTTPS.
+      </p>
+      <figure class="code" data-label="process and network">
+        <pre><code>let result = exec("cmd", ["/C", "echo", "hello"]);
+print(result.ok, trim(result.stdout));
+
+let page = httpRequest("http://example.com/");
+print(page.status, len(page.body));</code></pre>
+      </figure>
+      <p>
+        <code>jsonParse</code> and <code>jsonStringify</code> map JSON objects
+        to GOON maps and JSON arrays to GOON lists.
+      </p>
+
+      <h2 id="graphics">Graphics canvas</h2>
+      <p>
+        <code>gfxCreate(width, height, color?)</code> returns an in-memory
+        canvas. A color is <code>[r,g,b]</code>, <code>[r,g,b,a]</code>,
+        <code>"#RRGGBB"</code> or a number.
+      </p>
+      <figure class="code" data-label="pixel canvas">
+        <pre><code>let pic = gfxCreate(320, 200, "#101318");
+gfxFillRect(pic, 20, 20, 120, 80, "#5B8CFF");
+gfxCircle(pic, 220, 100, 40, "#41D1A7");
+gfxSave(pic, "out.bmp");</code></pre>
+      </figure>
+      <p>
+        Drawing primitives: <code>gfxSet</code>/<code>gfxGet</code>,
+        <code>gfxLine</code>, <code>gfxRect</code>/<code>gfxFillRect</code>,
+        <code>gfxCircle</code>/<code>gfxFillCircle</code>,
+        <code>gfxClear</code>. <code>gfxSave(canvas, "out.bmp" | "out.ppm")</code>
+        writes the image.
+      </p>
+
+      <h2 id="modules">Modules and the standard library</h2>
+      <p>
+        <code>import(name)</code> returns a map of a module's public
+        definitions. Modules are searched next to the running script, in the
+        current directory, and in <code>lib/</code>; an explicit path such as
+        <code>import("lib/csv.goon")</code> also works. Importing needs the
+        <code>fs.read</code> permission.
+      </p>
+      <figure class="code" data-label="standard library">
+        <pre><code>let c = import("collections");
+let s = import("strings");
+
+print(c.map([1, 2, 3], function(n) { return n * 2; }));
+print(s.padLeft("7", 3));</code></pre>
+      </figure>
+      <p>
+        Names starting with <code>_</code> stay private. A module runs once and
+        is cached, so its state is shared by every later import.
+      </p>
+      <table>
+        <thead>
+          <tr><th>Module</th><th>Contents</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>collections</code></td><td><code>map</code>, <code>filter</code>, <code>reject</code>, <code>each</code>, <code>reduce</code>, <code>flatMap</code>, <code>flatten</code>, <code>unique</code>, <code>chunk</code>, <code>zip</code>, <code>enumerate</code>, <code>sum</code>, <code>average</code>, <code>groupBy</code>, <code>partition</code>, <code>find</code>, <code>findIndex</code>, <code>take</code>, <code>drop</code>, <code>windows</code>, <code>count</code>, <code>all</code>, <code>any</code>, <code>minBy</code>, <code>maxBy</code>, <code>sortBy</code></td></tr>
+          <tr><td><code>strings</code></td><td><code>repeat</code>, <code>padLeft</code>, <code>padRight</code>, <code>capitalize</code>, <code>title</code>, <code>words</code>, <code>lines</code>, <code>camelCase</code>, <code>snakeCase</code>, <code>kebabCase</code>, <code>stripPrefix</code>, <code>stripSuffix</code>, <code>truncate</code>, <code>escapeHtml</code>, <code>charAt</code>, <code>countOf</code>, <code>reverseString</code></td></tr>
+          <tr><td><code>math</code></td><td><code>gcd</code>, <code>lcm</code>, <code>factorial</code>, <code>fibonacci</code>, <code>isPrime</code>, <code>primes</code>, <code>divisors</code>, <code>lerp</code>, <code>mean</code>, <code>median</code>, <code>variance</code>, <code>stddev</code>, <code>distance</code>, <code>degToRad</code>, <code>radToDeg</code>, <code>roundTo</code>, <code>percent</code></td></tr>
+          <tr><td><code>maps</code></td><td><code>merge</code>, <code>entries</code>, <code>fromEntries</code>, <code>pick</code>, <code>omit</code>, <code>invert</code>, <code>mapValues</code>, <code>filterKeys</code>, <code>getOr</code>, <code>deepGet</code></td></tr>
+          <tr><td><code>sets</code></td><td><code>set</code>, <code>toList</code>, <code>add</code>, <code>remove</code>, <code>hasValue</code>, <code>size</code>, <code>union</code>, <code>intersection</code>, <code>difference</code>, <code>isSubset</code></td></tr>
+          <tr><td><code>paths</code></td><td><code>joinPath</code>, <code>dirname</code>, <code>basename</code>, <code>extension</code>, <code>stem</code>, <code>isAbsolute</code>, <code>splitPath</code>, <code>normalize</code></td></tr>
+          <tr><td><code>base64</code></td><td><code>base64Encode</code>, <code>base64Decode</code>, <code>hexEncode</code>, <code>hexDecode</code></td></tr>
+          <tr><td><code>csv</code></td><td><code>parseCsv</code>, <code>toCsv</code></td></tr>
+          <tr><td><code>random</code></td><td><code>randomInt</code>, <code>shuffle</code>, <code>choice</code>, <code>sample</code>, <code>weightedChoice</code>, <code>uuid4</code></td></tr>
+          <tr><td><code>datetime</code></td><td><code>dateParts</code>, <code>formatDate</code>, <code>formatTime</code>, <code>formatDateTime</code>, <code>isLeapYear</code>, <code>daysInMonth</code>, <code>formatDuration</code></td></tr>
+          <tr><td><code>cli</code></td><td><code>parseArgs</code>, <code>usage</code></td></tr>
+          <tr><td><code>colors</code></td><td><code>hexToRgb</code>, <code>rgbToHex</code>, <code>mix</code>, <code>lighten</code>, <code>darken</code>, <code>luminance</code></td></tr>
+          <tr><td><code>testing</code></td><td><code>test</code>, <code>assertEquals</code>, <code>assertTrue</code>, <code>assertFalse</code>, <code>assertNotNil</code>, <code>summary</code>, <code>exitWithSummary</code></td></tr>
+        </tbody>
+      </table>
+      <p><code>goon lib/selftest.goon</code> runs the library self-test on both engines.</p>
+
+      <h2 id="diagnostics">Diagnostics</h2>
+      <p>
+        <code>error(message)</code> raises a runtime error,
+        <code>assert(condition, message?)</code> raises one when the condition is
+        falsy, and <code>try(fn)</code> catches runtime errors and returns them
+        as a value.
+      </p>
+      <figure class="code" data-label="diagnostics">
+        <pre><code>let outcome = try(function() {
+  assert(1 == 2, "one is not two");
+});
+print(outcome.ok);      // false
+print(outcome.error);   // one is not two</code></pre>
+      </figure>
+    </main>
+
+    <aside class="toc">
+      <p class="sidebar-label">On this page</p>
+      <nav data-toc aria-label="On this page"></nav>
+    </aside>
+  </div>
+
+  <footer class="colophon">
+    <div class="wrap colophon-grid">
+      <div class="colophon-mark" aria-hidden="true"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><path d="M12 36c0-10 3-15 9-19" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"/><circle cx="26" cy="13" r="6" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M31.5 11.5 38 13l-6.5 1.5Z" fill="currentColor"/><rect x="23.6" y="10.4" width="2.6" height="2.6" fill="currentColor"/><path d="M8 36h24" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"/></svg></div>
+      <div>
+        <p>GOON is a small, dynamically typed language with a dependency-free Rust core and a self-hosted interpreter. MIT licensed.</p>
+        <p>This page is part of the GOON manual. Corrections live in the repository README and source.</p>
+      </div>
+      <p class="colophon-meta">Edition 0.1.0<br>Set in Palatino &amp; Cascadia<br><a href="index.html">Home →</a></p>
+    </div>
+  </footer>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

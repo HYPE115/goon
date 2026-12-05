@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Language — GOON manual</title>
+  <meta name="description" content="GOON language guide: values, variables, operators, truthiness, control flow, functions, closures, lists, maps and errors.">
+  <meta name="theme-color" content="#0b0c09">
+  <script>try{var t=localStorage.getItem("goon-manual-theme-v2");if(t==="paper")document.documentElement.dataset.theme="paper";}catch(e){}</script>
+  <link rel="icon" href="assets/goose.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="masthead">
+    <div class="wrap masthead-inner">
+      <a class="brand" href="index.html" aria-label="GOON home">
+        <span class="brand-mark" aria-hidden="true"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><path d="M12 36c0-10 3-15 9-19" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"/><circle cx="26" cy="13" r="6" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M31.5 11.5 38 13l-6.5 1.5Z" fill="currentColor"/><rect x="23.6" y="10.4" width="2.6" height="2.6" fill="currentColor"/><path d="M8 36h24" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"/></svg></span>
+        <span class="brand-name">GOON</span>
+        <span class="brand-version">v0.1.0</span>
+      </a>
+      <nav class="topnav" aria-label="Primary">
+        <a href="learn.html">Learn</a>
+        <a href="language.html" aria-current="page">Language</a>
+        <a href="builtins.html">Builtins</a>
+        <a href="interface.html">Interface</a>
+        <a href="toolchain.html">Toolchain</a>
+      </nav>
+      <div class="masthead-tools">
+        <button class="icon-button" type="button" data-search-open aria-label="Open search">Search <kbd>/</kbd></button>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-label="Toggle color theme">
+          <span class="theme-dot" aria-hidden="true"></span><span data-theme-label>Paper</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap docs-shell">
+    <aside class="docs-sidebar">
+      <div class="side-group">
+        <p class="sidebar-label">Manual</p>
+        <a class="side-link" href="learn.html">Learn</a>
+        <a class="side-link active" href="language.html">Language</a>
+        <a class="side-link" href="builtins.html">Builtins</a>
+        <a class="side-link" href="interface.html">Interface</a>
+        <a class="side-link" href="toolchain.html">Toolchain</a>
+      </div>
+      <div class="side-group">
+        <p class="sidebar-label">Elsewhere</p>
+        <a class="side-link" href="index.html">Home</a>
+        <a class="side-link" href="https://github.com/HYPE115/goon" rel="noopener">Repository ↗</a>
+      </div>
+    </aside>
+
+    <main class="prose" id="main">
+      <div class="page-head">
+        <p class="page-kicker">Manual <span>/</span> Language</p>
+        <h1>The language</h1>
+        <p class="page-deck">
+          GOON is dynamically typed, lexically scoped, and deliberately small:
+          seven value types, ordered collections, first-class functions, and a
+          grammar you can read out loud.
+        </p>
+      </div>
+
+      <h2 id="values">Values and types</h2>
+      <p>Every GOON value is one of seven kinds:</p>
+      <table>
+        <thead>
+          <tr><th>Type</th><th>Examples</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>nil</code></td><td><code>nil</code>, <code>null</code></td></tr>
+          <tr><td><code>boolean</code></td><td><code>true</code>, <code>false</code></td></tr>
+          <tr><td><code>number</code></td><td><code>42</code>, <code>3.14</code>, <code>1_000_000</code>, <code>2.5e3</code></td></tr>
+          <tr><td><code>string</code></td><td><code>"hello"</code>, <code>'world'</code></td></tr>
+          <tr><td><code>list</code></td><td><code>[1, 2, 3]</code>, <code>[]</code></td></tr>
+          <tr><td><code>map</code></td><td><code>{name: "Ada", age: 36}</code></td></tr>
+          <tr><td><code>function</code></td><td><code>function(x) { return x; }</code></td></tr>
+        </tbody>
+      </table>
+      <p>
+        Numbers are IEEE-754 doubles. Strings are Unicode text and understand
+        the escapes <code>\n</code>, <code>\t</code>, <code>\r</code>,
+        <code>\0</code>, <code>\b</code>, <code>\f</code>, <code>\\</code>,
+        <code>\"</code>, <code>\'</code> and <code>\uXXXX</code> (surrogate pairs
+        included).
+      </p>
+
+      <h3>Comments</h3>
+      <p>Three comment forms, all equivalent in intent:</p>
+      <figure class="code" data-label="comments">
+        <pre><code># Hash comments run to the end of the line.
+// Double-slash comments do the same.
+/* Block comments
+   span several lines. */</code></pre>
+      </figure>
+
+      <h2 id="variables">Variables, constants and scope</h2>
+      <p>
+        <code>let</code> declares a mutable binding; <code>const</code> declares
+        an immutable one. Assigning to a constant is an error.
+      </p>
+      <figure class="code" data-label="bindings">
+        <pre><code>let count = 0;        // mutable
+const limit = 10;     // immutable
+count += 1;</code></pre>
+      </figure>
+      <p>
+        Blocks create nested scopes, and closures capture the environment in
+        which they were created. There is no implicit global assignment: a name
+        must be defined before it is used.
+      </p>
+
+      <h2 id="operators">Operators</h2>
+      <figure class="code" data-label="operator table">
+        <pre><code>a + b   a - b   a * b   a / b   a % b
+a == b  a != b  a &lt; b   a &lt;= b  a &gt; b  a &gt;= b
+not a   -a      +a
+a and b   a or b   a &amp;&amp; b   a || b</code></pre>
+      </figure>
+      <p>
+        <code>and</code>, <code>or</code> and <code>not</code> have the aliases
+        <code>&amp;&amp;</code>, <code>||</code> and <code>!</code>. Logical
+        operators short-circuit and return one of their operands, not
+        necessarily a boolean.
+      </p>
+      <p>
+        <code>+</code> adds numbers, or concatenates when either side is a
+        string. Comparison operators accept two numbers or two strings. Equality
+        is structural: lists and maps compare element by element, functions by
+        identity.
+      </p>
+
+      <h2 id="truthiness">Truthiness</h2>
+      <p>
+        Only <code>false</code> and <code>nil</code> are falsy. Everything else
+        is truthy, including <code>0</code>, <code>""</code> and empty
+        collections.
+      </p>
+      <figure class="code" data-label="truthiness">
+        <pre><code>if ([]) { print("an empty list is truthy"); }
+if (0)  { print("zero is truthy"); }
+if (not nil) { print("nil is falsy"); }</code></pre>
+      </figure>
+
+      <h2 id="control-flow">Control flow</h2>
+      <figure class="code" data-label="if, while, for">
+        <pre><code>if (score &gt;= 90) {
+  print("A");
+} else if (score &gt;= 80) {
+  print("B");
+} else {
+  print("keep going");
+}
+
+while (running) {
+  step();
+}
+
+for (let i = 0; i &lt; 10; i += 1) {
+  print(i);
+}
+
+for item in [1, 2, 3] {
+  print(item);
+}</code></pre>
+      </figure>
+      <p>
+        <code>for ... in</code> iterates list elements, string characters, or
+        map keys in insertion order. <code>break</code> and
+        <code>continue</code> work in both loop forms.
+      </p>
+
+      <h2 id="functions">Functions and closures</h2>
+      <figure class="code" data-label="function forms">
+        <pre><code>function add(a, b) {
+  return a + b;
+}
+
+fn square(x) { return x * x; }        // 'fn' and 'func' are aliases
+let double = function(x) { return x * 2; };</code></pre>
+      </figure>
+      <p>
+        Functions are values: store them, pass them, return them. Arity is
+        checked strictly, a function without an explicit <code>return</code>
+        produces <code>nil</code>, and declarations are hoisted inside their
+        block.
+      </p>
+      <figure class="code" data-label="closures">
+        <pre><code>function compose(f, g) {
+  return function(x) { return f(g(x)); };
+}
+
+function makeCounter(start) {
+  let value = start;
+  return function() {
+    value += 1;
+    return value;
+  };
+}</code></pre>
+      </figure>
+
+      <h2 id="lists">Lists</h2>
+      <figure class="code" data-label="lists">
+        <pre><code>let numbers = [3, 1, 2];
+print(numbers[0]);      // 3
+print(numbers[-1]);     // 2, negative indices count from the end
+numbers[0] = 30;
+numbers[len(numbers)] = 4;   // appending at the length
+push(numbers, 5);
+print(sort(numbers));   // a sorted copy
+print(pop(numbers));    // removes and returns the last element</code></pre>
+      </figure>
+      <p>Lists are mutable and shared through references.</p>
+
+      <h2 id="maps">Maps</h2>
+      <figure class="code" data-label="maps">
+        <pre><code>let person = {name: "Ada", age: 36};
+print(person.name);         // dot access
+print(person["age"]);       // index access
+person.city = "London";
+delete(person, "age");
+print(keys(person));        // insertion order is preserved</code></pre>
+      </figure>
+      <p>
+        Map keys are strings. Reading a missing key returns <code>nil</code>;
+        assigning a new key appends it.
+      </p>
+
+      <h2 id="errors">Errors and try</h2>
+      <p>
+        Errors unwind to the top level and are reported with a file name, line,
+        column, source excerpt, and a caret. When GOON can, it adds a
+        <code>hint:</code> with a fix or suggestion, and runtime errors inside
+        calls include a stack trace.
+      </p>
+      <figure class="code" data-label="raising errors">
+        <pre><code>error("something went wrong");
+assert(answer == 42, "unexpected answer");</code></pre>
+      </figure>
+      <figure class="code" data-label="a real diagnostic" data-lang="text">
+        <pre><code data-lang="text">Runtime error in program.goon (line 2, column 7)
+  print(mesage);
+        ^
+  undefined variable 'mesage'
+  hint: did you mean 'message'?</code></pre>
+      </figure>
+      <p>
+        <code>error(...)</code> raises a runtime error; <code>assert</code>
+        raises one when its condition is falsy. Catch runtime errors as values
+        with <code>try(function() { ... })</code>:
+      </p>
+      <figure class="code" data-label="try">
+        <pre><code>let result = try(function() { return 1 / 0; });
+if (not result.ok) {
+  print("caught:", result.error);
+}</code></pre>
+      </figure>
+      <div class="note">
+        <strong>Note</strong>
+        <code>try</code> returns <code>{ok, value}</code> on success and
+        <code>{ok, error, kind}</code> on failure. Permission errors are ordinary
+        runtime errors and can be caught the same way.
+      </div>
+    </main>
+
+    <aside class="toc">
+      <p class="sidebar-label">On this page</p>
+      <nav data-toc aria-label="On this page"></nav>
+    </aside>
+  </div>
+
+  <footer class="colophon">
+    <div class="wrap colophon-grid">
+      <div class="colophon-mark" aria-hidden="true"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><path d="M12 36c0-10 3-15 9-19" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"/><circle cx="26" cy="13" r="6" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M31.5 11.5 38 13l-6.5 1.5Z" fill="currentColor"/><rect x="23.6" y="10.4" width="2.6" height="2.6" fill="currentColor"/><path d="M8 36h24" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"/></svg></div>
+      <div>
+        <p>GOON is a small, dynamically typed language with a dependency-free Rust core and a self-hosted interpreter. MIT licensed.</p>
+        <p>This page is part of the GOON manual. Corrections live in the repository README and source.</p>
+      </div>
+      <p class="colophon-meta">Edition 0.1.0<br>Set in Palatino &amp; Cascadia<br><a href="index.html">Home →</a></p>
+    </div>
+  </footer>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

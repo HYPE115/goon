@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Interface — GOON manual</title>
+  <meta name="description" content="GOON Win32 interface toolkit: themed frameless windows, custom title bars, styled widgets, events, canvas drawing, dialogs and clipboard.">
+  <meta name="theme-color" content="#0b0c09">
+  <script>try{var t=localStorage.getItem("goon-manual-theme-v2");if(t==="paper")document.documentElement.dataset.theme="paper";}catch(e){}</script>
+  <link rel="icon" href="assets/goose.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="masthead">
+    <div class="wrap masthead-inner">
+      <a class="brand" href="index.html" aria-label="GOON home">
+        <span class="brand-mark" aria-hidden="true"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><path d="M12 36c0-10 3-15 9-19" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"/><circle cx="26" cy="13" r="6" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M31.5 11.5 38 13l-6.5 1.5Z" fill="currentColor"/><rect x="23.6" y="10.4" width="2.6" height="2.6" fill="currentColor"/><path d="M8 36h24" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"/></svg></span>
+        <span class="brand-name">GOON</span>
+        <span class="brand-version">v0.1.0</span>
+      </a>
+      <nav class="topnav" aria-label="Primary">
+        <a href="learn.html">Learn</a>
+        <a href="language.html">Language</a>
+        <a href="builtins.html">Builtins</a>
+        <a href="interface.html" aria-current="page">Interface</a>
+        <a href="toolchain.html">Toolchain</a>
+      </nav>
+      <div class="masthead-tools">
+        <button class="icon-button" type="button" data-search-open aria-label="Open search">Search <kbd>/</kbd></button>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-label="Toggle color theme">
+          <span class="theme-dot" aria-hidden="true"></span><span data-theme-label>Paper</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap docs-shell">
+    <aside class="docs-sidebar">
+      <div class="side-group">
+        <p class="sidebar-label">Manual</p>
+        <a class="side-link" href="learn.html">Learn</a>
+        <a class="side-link" href="language.html">Language</a>
+        <a class="side-link" href="builtins.html">Builtins</a>
+        <a class="side-link active" href="interface.html">Interface</a>
+        <a class="side-link" href="toolchain.html">Toolchain</a>
+      </div>
+      <div class="side-group">
+        <p class="sidebar-label">Elsewhere</p>
+        <a class="side-link" href="index.html">Home</a>
+        <a class="side-link" href="https://github.com/HYPE115/goon" rel="noopener">Repository ↗</a>
+      </div>
+    </aside>
+
+    <main class="prose" id="main">
+      <div class="page-head">
+        <p class="page-kicker">Manual <span>/</span> Interface</p>
+        <h1>Interface</h1>
+        <p class="page-deck">
+          A Win32 toolkit written directly against GDI, DWM and user32: themed
+          frameless windows, a hand-drawn title bar, styled widgets, and a
+          persistent canvas for anything the widget set does not cover.
+        </p>
+      </div>
+
+      <div class="ui-demo lab-demo" data-lab>
+        <div class="window-mock">
+          <div class="wm-titlebar">
+            <span class="wm-title">GOON Lab</span>
+            <span class="wm-controls" aria-hidden="true"><span>–</span><span>□</span><span>×</span></span>
+          </div>
+          <div class="wm-body">
+            <div class="wm-sidebar">
+              <div class="wm-tabs" role="tablist" aria-label="GOON Lab views" aria-orientation="vertical">
+                <button class="wm-button" type="button" role="tab" id="lab-tab-chart" aria-controls="lab-panel-chart" aria-selected="true" data-lab-view="chart">Chart</button>
+                <button class="wm-button" type="button" role="tab" id="lab-tab-log" aria-controls="lab-panel-log" aria-selected="false" tabindex="-1" data-lab-view="log">Log</button>
+              </div>
+              <div class="lab-side-actions">
+                <div class="lab-side-row">
+                  <button type="button" class="demo-btn primary" data-lab-inc>+1</button>
+                  <button type="button" class="demo-btn" data-lab-dec>−1</button>
+                </div>
+                <button type="button" class="demo-btn" data-lab-goal>Goal +4</button>
+                <button type="button" class="demo-btn ghost" data-lab-reset>Reset</button>
+              </div>
+              <span class="wm-note">A browser reconstruction. The real app is GOON + Win32.</span>
+            </div>
+            <div class="wm-main">
+              <div class="wm-card lab-card">
+                <div class="wm-card-head">
+                  <span class="wm-card-title">Signal</span>
+                  <span class="wm-card-meta" data-lab-meta>0 / 12</span>
+                </div>
+                <div class="lab-view" id="lab-panel-chart" role="tabpanel" aria-labelledby="lab-tab-chart">
+                  <canvas class="lab-canvas" data-lab-canvas aria-label="Circular gauge and history bars"></canvas>
+                </div>
+                <div class="lab-view" id="lab-panel-log" role="tabpanel" aria-labelledby="lab-tab-log" hidden>
+                  <ul class="demo-log lab-log" data-lab-log></ul>
+                </div>
+                <div class="wm-progress"><span data-lab-progress></span></div>
+                <div class="wm-footer"><span data-lab-percent>0%</span><span>·</span><span data-lab-status>12 to go</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="demo-caption"><span>Interactive</span> · click through the sidebar. The gauge is a canvas and the state is a map.</p>
+      </div>
+
+      <h2 id="window">Themed windows and title bars</h2>
+      <p>
+        <code>uiWindow(title, width, height)</code> opens a conventional Win32
+        window. <code>uiWindowStyled(title, width, height, options)</code> (alias
+        <code>uiWindowEx</code>) opts into theming; with
+        <code>frameless: true</code> and <code>titlebar: true</code> the toolkit
+        removes the system frame, draws its own title bar, and keeps dragging,
+        double-click maximize, edge resizing and the minimize / maximize / close
+        buttons working.
+      </p>
+      <figure class="code" data-label="a themed window">
+        <pre><code>let app = uiWindowStyled("Dashboard", 720, 520, {
+  dark: true,
+  frameless: true,
+  titlebar: true,
+  titlebarHeight: 40,
+  background: "#0F1115",
+  surface: "#171A21",
+  foreground: "#F3F4F6",
+  muted: "#9CA3AF",
+  accent: "#5B8CFF",
+  accentText: "#07101F",
+  border: "#2A2F3A",
+  rounded: true,
+  shadow: true,
+  center: true,
+  minWidth: 480,
+  minHeight: 320
+});</code></pre>
+      </figure>
+      <p>
+        Colors are <code>"#RRGGBB"</code> strings, <code>[r,g,b]</code> lists, or
+        <code>0xRRGGBB</code> numbers. <code>uiTheme(window, options)</code>
+        applies a new theme to an existing window and its children.
+      </p>
+      <table>
+        <thead>
+          <tr><th>Option</th><th>Type</th><th>Default</th><th>Meaning</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>dark</code></td><td>boolean</td><td><code>false</code></td><td>Starts from the dark palette and enables DWM dark mode.</td></tr>
+          <tr><td><code>background</code></td><td>color</td><td><code>#F4F6F8</code></td><td>Window and content background.</td></tr>
+          <tr><td><code>surface</code></td><td>color</td><td><code>#FFFFFF</code></td><td>Inputs, panels and the title bar.</td></tr>
+          <tr><td><code>foreground</code></td><td>color</td><td><code>#111827</code></td><td>Primary text.</td></tr>
+          <tr><td><code>muted</code></td><td>color</td><td><code>#6B7280</code></td><td>Secondary text and disabled labels.</td></tr>
+          <tr><td><code>accent</code></td><td>color</td><td><code>#2563EB</code></td><td>Primary buttons, checks and focus.</td></tr>
+          <tr><td><code>accentText</code></td><td>color</td><td><code>#FFFFFF</code></td><td>Text drawn on the accent.</td></tr>
+          <tr><td><code>border</code></td><td>color</td><td><code>#D8DEE9</code></td><td>Rules, outlines and the DWM border.</td></tr>
+          <tr><td><code>frameless</code></td><td>boolean</td><td><code>false</code></td><td>Removes the system frame; enables edge resizing.</td></tr>
+          <tr><td><code>titlebar</code></td><td>boolean</td><td><code>true</code></td><td>Draws the custom title bar when frameless.</td></tr>
+          <tr><td><code>titlebarHeight</code></td><td>number</td><td><code>38</code></td><td>Height of the custom title bar in pixels.</td></tr>
+          <tr><td><code>resizable</code></td><td>boolean</td><td><code>true</code></td><td>Edge resizing and the maximize button.</td></tr>
+          <tr><td><code>rounded</code></td><td>boolean</td><td><code>true</code></td><td>DWM rounded corners where supported.</td></tr>
+          <tr><td><code>shadow</code></td><td>boolean</td><td><code>true</code></td><td>DWM shadow for frameless windows.</td></tr>
+          <tr><td><code>center</code></td><td>boolean</td><td><code>true</code></td><td>Centers the window on the primary screen.</td></tr>
+          <tr><td><code>minWidth</code></td><td>number</td><td><code>160</code></td><td>Minimum width enforced while resizing.</td></tr>
+          <tr><td><code>minHeight</code></td><td>number</td><td><code>120</code></td><td>Minimum height enforced while resizing.</td></tr>
+          <tr><td><code>font</code></td><td>string</td><td><code>"Segoe UI"</code></td><td>Default font face.</td></tr>
+          <tr><td><code>fontSize</code></td><td>number</td><td><code>9</code></td><td>Default font size in points.</td></tr>
+        </tbody>
+      </table>
+      <div class="note">
+        <strong>Opt-in</strong>
+        Existing programs keep the standard window. Only <code>frameless</code>
+        changes the non-client area; <code>titlebar</code> decides whether GOON
+        paints a title bar and handles dragging.
+      </div>
+
+      <h2 id="widgets">Widgets and styles</h2>
+      <p>Controls are placed in pixels with <code>uiLabel</code>, <code>uiInput</code>, <code>uiText</code> (read-only log), <code>uiCheckbox</code>, <code>uiButton</code>, <code>uiPanel</code>, <code>uiProgress</code> and <code>uiCanvas</code>. Buttons, checkboxes, progress bars and panels are custom-painted by GOON; inputs and logs are themed native edit controls.</p>
+      <figure class="code" data-label="styling widgets">
+        <pre><code>let run = uiButton(app, "Run", 24, 270, 120, 36);
+uiStyle(run, {variant: "primary", radius: 8});
+
+let quiet = uiButton(app, "Cancel", 152, 270, 120, 36);
+uiStyle(quiet, {variant: "ghost"});
+
+let card = uiPanel(app, "", 16, 70, 688, 180);
+uiStyle(card, {background: "#14171E", border: "#262B35", radius: 12});</code></pre>
+      </figure>
+      <table>
+        <thead>
+          <tr><th>Style key</th><th>Accepts</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>background</code></td><td>color</td></tr>
+          <tr><td><code>foreground</code></td><td>color</td></tr>
+          <tr><td><code>accent</code></td><td>color (primary variant fill)</td></tr>
+          <tr><td><code>border</code></td><td>color</td></tr>
+          <tr><td><code>radius</code></td><td>number of pixels</td></tr>
+          <tr><td><code>borderWidth</code></td><td>number of pixels</td></tr>
+          <tr><td><code>variant</code></td><td><code>"primary"</code>, <code>"secondary"</code>, <code>"ghost"</code>, <code>"danger"</code></td></tr>
+          <tr><td><code>align</code></td><td><code>"left"</code>, <code>"center"</code>, <code>"right"</code></td></tr>
+          <tr><td><code>cursor</code></td><td>a cursor name (see below)</td></tr>
+        </tbody>
+      </table>
+      <p>
+        Cursor names: <code>arrow</code>/<code>default</code>,
+        <code>hand</code>/<code>pointer</code>, <code>ibeam</code>/<code>text</code>,
+        <code>cross</code>/<code>crosshair</code>, <code>move</code>/<code>sizeall</code>,
+        <code>sizewe</code>/<code>horizontal</code>, <code>sizens</code>/<code>vertical</code>,
+        <code>sizenwse</code>, <code>sizenesw</code>, <code>wait</code>/<code>busy</code>.
+        <code>uiSetCursor(handle, name)</code> applies one without rebuilding the style map.
+      </p>
+
+      <h2 id="events">Events</h2>
+      <p>
+        <code>uiRun(window, function(event) { ... })</code> runs the message loop.
+        Return <code>true</code> to keep running and <code>false</code> to stop
+        (the window is then destroyed). Every event is a map:
+      </p>
+      <table>
+        <thead>
+          <tr><th>Field</th><th>Meaning</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>type</code></td><td>Event name.</td></tr>
+          <tr><td><code>control</code></td><td>Handle of the widget or canvas that emitted the event.</td></tr>
+          <tr><td><code>x</code>, <code>y</code></td><td>Mouse position, canvas-relative where applicable.</td></tr>
+          <tr><td><code>width</code>, <code>height</code></td><td>Size for <code>paint</code> and <code>resize</code>.</td></tr>
+          <tr><td><code>key</code></td><td>Virtual key code for <code>key</code>; timer id for <code>timer</code>.</td></tr>
+          <tr><td><code>delta</code></td><td>Wheel delta.</td></tr>
+          <tr><td><code>shift</code>, <code>ctrl</code>, <code>alt</code></td><td>Modifier state for key events.</td></tr>
+        </tbody>
+      </table>
+      <p>
+        Types: <code>"click"</code>, <code>"doubleclick"</code>,
+        <code>"mousedown"</code>, <code>"mouseup"</code>,
+        <code>"mousemove"</code>, <code>"mouseleave"</code>,
+        <code>"wheel"</code>, <code>"key"</code>, <code>"paint"</code>,
+        <code>"resize"</code>, <code>"timer"</code>.
+      </p>
+      <figure class="code" data-label="timer events">
+        <pre><code>let app = uiWindowStyled("Clock", 320, 180, {dark: true, frameless: true});
+let readout = uiLabel(app, "00:00", 20, 20, 280, 40);
+uiSetFont(readout, "Segoe UI", 20, true, false);
+uiSetTimer(app, 1, 500);
+
+uiRun(app, function(ev) {
+  if (ev.type == "timer" and ev.key == 1) {
+    uiSetText(readout, "tick " + str(round(clock())));
+  }
+  return true;
+});</code></pre>
+      </figure>
+
+      <h2 id="canvas">Canvas and drawing</h2>
+      <p>
+        A <code>uiCanvas</code> owns a persistent memory DC. GOON draws during
+        the canvas <code>"paint"</code> event; the toolkit then blits the buffer
+        to the window. Call <code>uiInvalidate(canvas)</code> to request another
+        paint. Coordinates are numbers rounded to the nearest pixel, so
+        <code>width / 2</code> is accepted directly.
+      </p>
+      <div class="api-list">
+        <div class="api"><span class="api-name">uiDrawClear(canvas, color)</span><span class="api-desc">Fill the entire canvas.</span></div>
+        <div class="api"><span class="api-name">uiFillRect(canvas, x, y, w, h, color)</span><span class="api-desc">Filled rectangle.</span></div>
+        <div class="api"><span class="api-name">uiDrawRect(canvas, x, y, w, h, color, lineWidth?)</span><span class="api-desc">Rectangle outline.</span></div>
+        <div class="api"><span class="api-name">uiFillRoundRect(canvas, x, y, w, h, radius, color)</span><span class="api-desc">Filled rounded rectangle.</span></div>
+        <div class="api"><span class="api-name">uiDrawRoundRect(canvas, x, y, w, h, radius, color, lineWidth?)</span><span class="api-desc">Rounded outline.</span></div>
+        <div class="api"><span class="api-name">uiDrawLine(canvas, x1, y1, x2, y2, color, lineWidth?)</span><span class="api-desc">Straight line.</span></div>
+        <div class="api"><span class="api-name">uiDrawCircle(canvas, cx, cy, radius, color, lineWidth?)</span><span class="api-desc">Circle outline.</span></div>
+        <div class="api"><span class="api-name">uiFillCircle(canvas, cx, cy, radius, color)</span><span class="api-desc">Filled circle.</span></div>
+        <div class="api"><span class="api-name">uiDrawEllipse(canvas, x, y, w, h, color, lineWidth?)</span><span class="api-desc">Ellipse outline.</span></div>
+        <div class="api"><span class="api-name">uiFillEllipse(canvas, x, y, w, h, color)</span><span class="api-desc">Filled ellipse.</span></div>
+        <div class="api"><span class="api-name">uiDrawText(canvas, text, x, y, color, options?)</span><span class="api-desc">Draw text; returns <code>{width, height}</code>.</span></div>
+        <div class="api"><span class="api-name">uiTextSize(text, options?)</span><span class="api-desc">Measure text; returns <code>{width, height}</code>.</span></div>
+        <div class="api"><span class="api-name">uiDrawGradient(canvas, x, y, w, h, start, end, vertical?)</span><span class="api-desc">Two-color gradient, vertical by default.</span></div>
+        <div class="api"><span class="api-name">uiDrawImage(canvas, path, x, y, width?, height?)</span><span class="api-desc">Draw a BMP file, scaled if a size is given.</span></div>
+      </div>
+      <p>
+        Text options: <code>font</code>, <code>size</code>, <code>bold</code>,
+        <code>italic</code>, <code>align</code>, <code>valign</code>,
+        <code>width</code>, <code>height</code> and <code>wrap</code>.
+      </p>
+      <figure class="code" data-label="painting a canvas">
+        <pre><code>let app = uiWindowStyled("Canvas", 520, 340, {dark: true, frameless: true});
+let view = uiCanvas(app, 18, 18, 484, 264);
+
+uiRun(app, function(event) {
+  if (event.type == "paint" and event.control == view) {
+    uiDrawGradient(view, 0, 0, event.width, event.height, "#141A2E", "#0B0D10", true);
+    uiFillRoundRect(view, 24, 24, 220, 96, 14, "#1E2638");
+    uiDrawRoundRect(view, 24, 24, 220, 96, 14, "#5B8CFF", 2);
+    uiDrawText(view, "GOON canvas", 44, 50, "#F3F4F6", {size: 16, bold: true});
+    uiFillCircle(view, 390, 92, 42, "#5B8CFF");
+  }
+  return true;
+});</code></pre>
+      </figure>
+
+      <h2 id="dialogs">Dialogs, clipboard and window controls</h2>
+      <ul>
+        <li><code>uiChooseFolder(owner, title)</code> opens the native folder picker and returns a path or <code>nil</code>.</li>
+        <li><code>uiChooseFile(owner, title, filter?)</code> and <code>uiSaveFile(owner, title, filter?, defaultName?)</code> open file dialogs. A filter uses the Win32 form <code>"Text files (*.txt)|*.txt|All files (*.*)|*.*"</code>.</li>
+        <li><code>uiMessage(title, text)</code>, <code>uiError(title, text)</code> and <code>uiAsk(title, text)</code> show message boxes; <code>uiAsk</code> returns a boolean.</li>
+        <li><code>uiOpenUrl(url)</code> opens a URL with the default handler.</li>
+        <li><code>uiSetClipboard(text)</code> and <code>uiGetClipboard()</code> read and write Unicode clipboard text.</li>
+        <li><code>uiMinimize</code>, <code>uiMaximize</code>, <code>uiRestore</code>, <code>uiMove</code>, <code>uiSetVisible</code>, <code>uiSetFocus</code>, <code>uiSetEnabled</code>, <code>uiInvalidate</code>, <code>uiClose</code> and <code>uiClick</code> manipulate windows and widgets directly.</li>
+        <li><code>uiContentSize(handle)</code> and <code>uiScreenSize()</code> return <code>{width, height}</code>; <code>uiDpi()</code> returns the system DPI.</li>
+      </ul>
+
+      <h2 id="example">A complete app: GOON Lab</h2>
+      <p>
+        <code>examples/ui_dashboard.goon</code> puts the toolkit together: a
+        frameless themed window, custom widgets, a canvas gauge, a log view and
+        a timer. State lives in one map and a tiny subscribe/notify layer
+        redraws the widgets, so event handlers never touch controls directly.
+      </p>
+      <figure class="app-shot">
+        <img src="assets/ui_dashboard.png" width="914" height="634" alt="GOON Lab running: a dark frameless window with a custom title bar, a sidebar of controls, a circular progress gauge and a history bar chart.">
+        <figcaption>GOON Lab on Windows. Window, widgets, gauge and chart are drawn by GOON with GDI.</figcaption>
+      </figure>
+      <figure class="code" data-label="the reactive core">
+        <pre><code>let state = {count: 0, goal: 12, view: "chart", log: [], history: [], phase: 0};
+let subscribers = [];
+
+function subscribe(callback) {
+  push(subscribers, callback);
+  callback(state);
+}
+
+function notify() {
+  for callback in subscribers { callback(state); }
+}
+
+function bump(delta) {
+  let next = state.count + delta;
+  if (next &lt; 0) { next = 0; }
+  state.count = next;
+  rememberHistory();
+  logLine("count → " + str(next));
+  notify();
+}</code></pre>
+      </figure>
+      <p>
+        Run it with <code>goon examples/ui_dashboard.goon</code>, or add
+        <code>--selftest</code> to exercise the paint path and every button
+        without showing the window. The full source is in the
+        <a href="https://github.com/HYPE115/goon/blob/main/examples/ui_dashboard.goon" rel="noopener">repository</a>.
+      </p>
+
+      <h2 id="platform">Platform notes</h2>
+      <ul>
+        <li>Windows only. The toolkit links <code>user32</code>, <code>gdi32</code>, <code>dwmapi</code>, <code>comdlg32</code>, <code>shell32</code>, <code>ole32</code>, <code>msimg32</code> and <code>kernel32</code> directly.</li>
+        <li>No external Rust crates and no webview: everything is raw Win32 FFI and GDI painting.</li>
+        <li>The process is system DPI aware. Layout values are physical pixels; use <code>uiDpi()</code> to scale if you need to.</li>
+        <li><code>uiDrawImage</code> accepts BMP files only. PNG would need an additional decoder.</li>
+        <li>Fonts, brushes and pens are cached per thread; handles are plain numbers to GOON.</li>
+      </ul>
+    </main>
+
+    <aside class="toc">
+      <p class="sidebar-label">On this page</p>
+      <nav data-toc aria-label="On this page"></nav>
+    </aside>
+  </div>
+
+  <footer class="colophon">
+    <div class="wrap colophon-grid">
+      <div class="colophon-mark" aria-hidden="true"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><path d="M12 36c0-10 3-15 9-19" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"/><circle cx="26" cy="13" r="6" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M31.5 11.5 38 13l-6.5 1.5Z" fill="currentColor"/><rect x="23.6" y="10.4" width="2.6" height="2.6" fill="currentColor"/><path d="M8 36h24" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"/></svg></div>
+      <div>
+        <p>GOON is a small, dynamically typed language with a dependency-free Rust core and a self-hosted interpreter. MIT licensed.</p>
+        <p>This page is part of the GOON manual. The interface toolkit lives in <code>src/ui.rs</code>.</p>
+      </div>
+      <p class="colophon-meta">Edition 0.1.0<br>Set in Palatino &amp; Cascadia<br><a href="index.html">Home →</a></p>
+    </div>
+  </footer>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

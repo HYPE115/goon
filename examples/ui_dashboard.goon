@@ -1,0 +1,301 @@
+// GOON Lab: a small reactive dashboard built with the Win32 UI toolkit.
+//
+// State lives in one map. Widgets are updated by subscribers, never by the
+// event handlers directly. Run it with:
+//
+//   goon examples/ui_dashboard.goon
+//   goon examples/ui_dashboard.goon --selftest
+//
+// The self-test hides the window, queues three clicks, and checks the state.
+
+let app = uiWindowStyled("GOON Lab", 900, 620, {
+  dark: true,
+  frameless: true,
+  titlebar: true,
+  titlebarHeight: 40,
+  background: "#0B0C09",
+  surface: "#12140F",
+  foreground: "#EFE9D8",
+  muted: "#8A8373",
+  accent: "#C8F04A",
+  accentText: "#11150A",
+  border: "#2E3026",
+  rounded: true,
+  shadow: true,
+  center: true,
+  minWidth: 760,
+  minHeight: 520
+});
+
+// ------------------------------------------------------------------ widgets
+
+let sidebar = uiPanel(app, "", 16, 16, 232, 552);
+uiStyle(sidebar, {background: "#12140F", border: "#2E3026", radius: 14});
+
+let brand = uiLabel(app, "GOON Lab", 34, 32, 200, 28);
+uiSetFont(brand, "Segoe UI", 15, true, false);
+let brandHint = uiLabel(app, "a reactive dashboard", 34, 58, 200, 18);
+uiSetFont(brandHint, "Segoe UI", 9, false, false);
+uiStyle(brandHint, {foreground: "#8A8373"});
+
+let chartButton = uiButton(app, "Chart", 34, 96, 198, 34);
+let logButton = uiButton(app, "Log", 34, 138, 198, 34);
+uiStyle(chartButton, {variant: "secondary", radius: 8});
+uiStyle(logButton, {variant: "ghost", radius: 8});
+
+let stateLabel = uiLabel(app, "STATE", 34, 196, 120, 16);
+uiSetFont(stateLabel, "Cascadia Mono", 8, true, false);
+uiStyle(stateLabel, {foreground: "#8A8373"});
+
+let countLabel = uiLabel(app, "0", 34, 214, 198, 42);
+uiSetFont(countLabel, "Cascadia Mono", 24, true, false);
+
+let goalLabel = uiLabel(app, "goal 12", 34, 258, 198, 18);
+uiSetFont(goalLabel, "Segoe UI", 9, false, false);
+uiStyle(goalLabel, {foreground: "#8A8373"});
+
+let progress = uiProgress(app, 34, 286, 198, 10);
+uiStyle(progress, {accent: "#C8F04A", background: "#070805", radius: 5, border: "#2E3026"});
+
+let progressLabel = uiLabel(app, "0%", 34, 302, 198, 16);
+uiSetFont(progressLabel, "Cascadia Mono", 8, false, false);
+uiStyle(progressLabel, {foreground: "#8A8373"});
+
+let incButton = uiButton(app, "+1", 34, 340, 95, 34);
+let decButton = uiButton(app, "−1", 137, 340, 95, 34);
+let goalButton = uiButton(app, "Raise goal +4", 34, 384, 198, 34);
+let resetButton = uiButton(app, "Reset", 34, 428, 198, 34);
+uiStyle(incButton, {variant: "primary", radius: 8});
+uiStyle(decButton, {variant: "secondary", radius: 8});
+uiStyle(goalButton, {variant: "secondary", radius: 8});
+uiStyle(resetButton, {variant: "ghost", radius: 8});
+
+let statusLabel = uiLabel(app, "click +1 to begin", 34, 486, 198, 52);
+uiSetFont(statusLabel, "Segoe UI", 9, false, false);
+uiStyle(statusLabel, {foreground: "#8A8373"});
+
+let heading = uiLabel(app, "Signal", 264, 30, 300, 30);
+uiSetFont(heading, "Segoe UI", 16, true, false);
+let subheading = uiLabel(app, "count / goal · click the buttons", 264, 58, 420, 18);
+uiSetFont(subheading, "Segoe UI", 9, false, false);
+uiStyle(subheading, {foreground: "#8A8373"});
+
+let chartView = uiCanvas(app, 264, 92, 620, 452);
+let logView = uiText(app, "", 264, 92, 620, 452);
+uiStyle(logView, {background: "#070805", foreground: "#C7CBD4"});
+uiSetVisible(logView, false);
+
+let footer = uiLabel(app, "uiCanvas · paint loop · timer 120ms", 264, 560, 620, 18);
+uiSetFont(footer, "Cascadia Mono", 8, false, false);
+uiStyle(footer, {foreground: "#6F7684"});
+
+// -------------------------------------------------------------------- state
+//
+// A tiny reactive core: mutate state, call notify(), subscribers redraw.
+
+let state = {
+  count: 0,
+  goal: 12,
+  view: "chart",
+  log: ["ready · click +1"],
+  history: [],
+  phase: 0
+};
+
+let subscribers = [];
+
+function subscribe(callback) {
+  push(subscribers, callback);
+  callback(state);
+}
+
+function notify() {
+  for callback in subscribers {
+    callback(state);
+  }
+}
+
+function logLine(message) {
+  push(state.log, message);
+  if (len(state.log) > 24) {
+    state.log = slice(state.log, len(state.log) - 24, len(state.log));
+  }
+}
+
+function rememberHistory() {
+  push(state.history, state.count);
+  if (len(state.history) > 12) {
+    state.history = slice(state.history, len(state.history) - 12, len(state.history));
+  }
+}
+
+function bump(delta) {
+  let next = state.count + delta;
+  if (next < 0) { next = 0; }
+  state.count = next;
+  rememberHistory();
+  logLine("count → " + str(next));
+  notify();
+}
+
+function resetAll() {
+  state.count = 0;
+  state.history = [];
+  logLine("reset");
+  notify();
+}
+
+function raiseGoal() {
+  state.goal = state.goal + 4;
+  logLine("goal → " + str(state.goal));
+  notify();
+}
+
+function showView(name) {
+  state.view = name;
+  logLine("view → " + name);
+  notify();
+}
+
+// ------------------------------------------------------------------- render
+
+function render(s) {
+  uiSetText(countLabel, str(s.count));
+  uiSetText(goalLabel, "goal " + str(s.goal));
+
+  let percent = 0;
+  if (s.goal > 0) {
+    percent = int(s.count * 100 / s.goal);
+  }
+  if (percent > 100) { percent = 100; }
+  uiSetProgress(progress, percent);
+  uiSetText(progressLabel, str(percent) + "%");
+
+  if (s.count >= s.goal) {
+    uiSetText(statusLabel, "goal reached. keep going.");
+  } else {
+    uiSetText(statusLabel, str(s.goal - s.count) + " to go.");
+  }
+
+  uiSetText(logView, join(s.log, "\r\n"));
+  uiSetVisible(chartView, s.view == "chart");
+  uiSetVisible(logView, s.view == "log");
+  uiInvalidate(chartView);
+}
+
+subscribe(render);
+
+// -------------------------------------------------------------------- paint
+
+function paintChart(width, height) {
+  uiDrawGradient(chartView, 0, 0, width, height, "#12140F", "#070805", true);
+
+  let step = 0;
+  while (step <= 8) {
+    let gx = 24 + step * (width - 48) / 8;
+    uiDrawLine(chartView, gx, 20, gx, height - 20, "#1E2118", 1);
+    step += 1;
+  }
+
+  let cx = 170;
+  let cy = height / 2 - 20;
+  let radius = 110;
+  let fraction = 0;
+  if (state.goal > 0) { fraction = state.count / state.goal; }
+  if (fraction > 1) { fraction = 1; }
+
+  let segments = 72;
+  let i = 0;
+  while (i < segments) {
+    let from = i * 2 * PI / segments - PI / 2;
+    let to = (i + 1) * 2 * PI / segments - PI / 2;
+    let color = "#22261C";
+    if (i < fraction * segments) { color = "#C8F04A"; }
+    uiDrawLine(
+      chartView,
+      cx + cos(from) * radius,
+      cy + sin(from) * radius,
+      cx + cos(to) * radius,
+      cy + sin(to) * radius,
+      color,
+      6
+    );
+    i += 1;
+  }
+
+  let angle = state.phase - PI / 2;
+  uiFillCircle(chartView, cx + cos(angle) * radius, cy + sin(angle) * radius, 5, "#41D1A7");
+
+  let big = str(state.count);
+  let bigSize = uiTextSize(big, {size: 34, bold: true});
+  uiDrawText(chartView, big, cx - bigSize.width / 2, cy - 30, "#EFE9D8", {size: 34, bold: true});
+  let caption = "of " + str(state.goal);
+  let captionSize = uiTextSize(caption, {size: 10});
+  uiDrawText(chartView, caption, cx - captionSize.width / 2, cy + 14, "#8A8373", {size: 10});
+
+  let bars = state.history;
+  let barWidth = 18;
+  let gap = 10;
+  let baseX = 340;
+  let baseY = height - 52;
+  let index = 0;
+  while (index < len(bars) and index < 12) {
+    let barHeight = bars[index] * 14;
+    if (barHeight > 220) { barHeight = 220; }
+    let x = baseX + index * (barWidth + gap);
+    if (x + barWidth < width - 20) {
+      uiFillRoundRect(chartView, x, baseY - barHeight, barWidth, barHeight, 3, "#5B8CFF");
+    }
+    index += 1;
+  }
+  uiDrawText(chartView, "history", baseX, baseY + 8, "#6F7684", {size: 9});
+}
+
+// --------------------------------------------------------------------- loop
+
+let testing = contains(args(), "--selftest");
+if (testing) {
+  uiSetVisible(app, false);
+  paintChart(620, 452);
+  uiClick(logButton);
+  uiClick(goalButton);
+  uiClick(resetButton);
+  uiClick(incButton);
+  uiClick(incButton);
+  uiClick(incButton);
+  uiSetTimer(app, 99, 250);
+} else {
+  uiSetTimer(app, 1, 120);
+}
+
+uiRun(app, function(ev) {
+  if (ev.type == "timer" and ev.key == 1) {
+    state.phase = state.phase + 0.08;
+    if (state.view == "chart") { uiInvalidate(chartView); }
+    return true;
+  }
+  if (ev.type == "timer" and ev.key == 99) {
+    uiClose(app);
+    return false;
+  }
+  if (ev.type == "click") {
+    if (ev.control == incButton) { bump(1); return true; }
+    if (ev.control == decButton) { bump(-1); return true; }
+    if (ev.control == resetButton) { resetAll(); return true; }
+    if (ev.control == goalButton) { raiseGoal(); return true; }
+    if (ev.control == chartButton) { showView("chart"); return true; }
+    if (ev.control == logButton) { showView("log"); return true; }
+  }
+  if (ev.type == "paint" and ev.control == chartView) {
+    paintChart(ev.width, ev.height);
+    return true;
+  }
+  return true;
+});
+
+if (testing) {
+  assert(state.count == 3);
+  assert(state.goal == 16);
+  assert(state.view == "log");
+  print("GOON dashboard self-test passed.");
+}

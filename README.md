@@ -590,6 +590,7 @@ examples/
   hello.goon  fizzbuzz.goon  fibonacci.goon
   collections.goon  closures.goon  strings.goon
   robust.goon  showcase.goon  mini_os.goon
+  ui_gallery.goon  ui_dashboard.goon
 selfhost/
   goon.goon       interpreter written in GOON
 lib/
