@@ -1,0 +1,147 @@
+// Polished GOON UI gallery: themed frameless window, custom widgets, and a
+// GDI canvas animated from a timer. Run it with: goon examples/ui_gallery.goon
+
+let app = uiWindowStyled("GOON Dashboard", 920, 620, {
+  dark: true,
+  frameless: true,
+  titlebar: true,
+  titlebarHeight: 40,
+  background: "#0C0F14",
+  surface: "#141922",
+  foreground: "#F3F4F6",
+  muted: "#9CA3AF",
+  accent: "#5B8CFF",
+  accentText: "#07101F",
+  border: "#252C38",
+  rounded: true,
+  shadow: true,
+  center: true,
+  minWidth: 760,
+  minHeight: 520
+});
+
+let title = uiLabel(app, "GOON Dashboard", 26, 20, 420, 32);
+uiSetFont(title, "Segoe UI", 16, true, false);
+let subtitle = uiLabel(app, "Live canvas rendering and themed widgets", 26, 54, 500, 20);
+uiStyle(subtitle, {foreground: "#8B93A1"});
+
+let sidebar = uiPanel(app, "", 18, 88, 228, 508);
+uiStyle(sidebar, {background: "#111620", border: "#222A36", radius: 14});
+
+let overview = uiButton(app, "Overview", 34, 110, 196, 38);
+let activity = uiButton(app, "Activity", 34, 156, 196, 38);
+let settings = uiButton(app, "Settings", 34, 202, 196, 38);
+uiStyle(activity, {variant: "ghost"});
+uiStyle(settings, {variant: "ghost"});
+
+let note = uiLabel(app, "The chart below repaints from a timer. Every widget is drawn by GOON itself.", 34, 268, 194, 96);
+uiStyle(note, {foreground: "#8B93A1"});
+
+let pulse = uiButton(app, "Pulse", 34, 386, 196, 38);
+let reset = uiButton(app, "Reset", 34, 432, 196, 38);
+uiStyle(reset, {variant: "secondary"});
+
+let card = uiPanel(app, "", 264, 88, 638, 370);
+uiStyle(card, {background: "#111620", border: "#222A36", radius: 14});
+
+let chartTitle = uiLabel(app, "Signal", 286, 106, 300, 24);
+uiSetFont(chartTitle, "Segoe UI", 13, true, false);
+let chartHint = uiLabel(app, "sin / cos phase drift", 286, 130, 300, 20);
+uiStyle(chartHint, {foreground: "#8B93A1"});
+
+let chart = uiCanvas(app, 282, 158, 602, 280);
+
+let status = uiLabel(app, "Ready.", 286, 476, 500, 22);
+uiStyle(status, {foreground: "#8B93A1"});
+
+let closeButton = uiButton(app, "Close", 784, 474, 96, 34);
+uiStyle(closeButton, {variant: "ghost"});
+
+let ticks = 0;
+let running = true;
+uiSetTimer(app, 1, 30);
+
+uiRun(app, function(ev) {
+  if (ev.type == "timer" and ev.key == 1) {
+    if (running) {
+      ticks += 1;
+      uiInvalidate(chart);
+    }
+    return true;
+  }
+
+  if (ev.type == "paint" and ev.control == chart) {
+    let w = ev.width;
+    let h = ev.height;
+    uiDrawGradient(chart, 0, 0, w, h, "#0B111C", "#0A0C11", true);
+
+    let grid = 0;
+    while (grid <= 8) {
+      let gx = 12 + grid * (w - 24) / 8;
+      uiDrawLine(chart, gx, 18, gx, h - 22, "#18202C", 1);
+      grid += 1;
+    }
+    let row = 0;
+    while (row <= 5) {
+      let gy = 18 + row * (h - 40) / 5;
+      uiDrawLine(chart, 12, gy, w - 12, gy, "#18202C", 1);
+      row += 1;
+    }
+
+    let points = 120;
+    let previousX = 12;
+    let previousY = h / 2;
+    let previousX2 = 12;
+    let previousY2 = h / 2;
+    let i = 0;
+    while (i < points) {
+      let x = 12 + i * (w - 24) / (points - 1);
+      let phase = (ticks * 0.045) + i * 0.09;
+      let y = (h / 2) + sin(phase) * (h * 0.28);
+      let y2 = (h / 2) + cos(phase * 0.7) * (h * 0.20);
+      if (i > 0) {
+        uiDrawLine(chart, previousX, previousY, x, y, "#5B8CFF", 2);
+        uiDrawLine(chart, previousX2, previousY2, x, y2, "#41D1A7", 2);
+      }
+      previousX = x;
+      previousY = y;
+      previousX2 = x;
+      previousY2 = y2;
+      i += 1;
+    }
+
+    uiFillCircle(chart, 24, 24, 4, "#5B8CFF");
+    uiDrawText(chart, "sin", 34, 18, "#A9BEFF", {size: 10});
+    uiFillCircle(chart, 96, 24, 4, "#41D1A7");
+    uiDrawText(chart, "cos", 106, 18, "#9FE8D0", {size: 10});
+    return true;
+  }
+
+  if (ev.type == "click" and ev.control == pulse) {
+    running = not running;
+    if (running) {
+      uiSetText(pulse, "Pause");
+      uiSetText(status, "Animating.");
+    } else {
+      uiSetText(pulse, "Resume");
+      uiSetText(status, "Paused.");
+    }
+    return true;
+  }
+
+  if (ev.type == "click" and ev.control == reset) {
+    ticks = 0;
+    running = true;
+    uiSetText(pulse, "Pause");
+    uiSetText(status, "Reset to phase zero.");
+    uiInvalidate(chart);
+    return true;
+  }
+
+  if (ev.type == "click" and ev.control == closeButton) {
+    uiClose(app);
+    return false;
+  }
+
+  return true;
+});

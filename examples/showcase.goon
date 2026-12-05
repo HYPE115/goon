@@ -1,0 +1,35 @@
+// Small GOON showcase: math, JSON, fs, process, and robust error handling.
+
+print("== GOON showcase ==");
+
+let info = {
+  cwd: cwd(),
+  pid_env: getEnv("USERNAME"),
+  pi: PI,
+};
+print("user:", info.pid_env);
+print("cwd:", info.cwd);
+
+let nums = [3, 1, 4, 1, 5, 9];
+let total = 0;
+for n in nums { total += n; }
+print("nums:", nums, "sum:", total, "avg:", round((total / len(nums)) * 100) / 100);
+print("sin(PI/2):", round(sin(PI / 2) * 1000) / 1000, "clamp(42,0,10):", clamp(42, 0, 10));
+
+let config = {app: "goon-demo", version: 1, features: ["math", "json", "fs", "exec"]};
+let json = jsonStringify(config, true);
+writeFile("_goon_demo.json", json);
+let loaded = jsonParse(readFile("_goon_demo.json"));
+print("config:", loaded.app, "v" + str(loaded.version));
+print("features:", join(loaded.features, ", "));
+
+let cmd = exec("cmd", ["/C", "echo", "hello from process"]);
+print("exec ok:", cmd.ok, "stdout:", trim(cmd.stdout));
+
+let safe = try(function() { return jsonParse("{bad json}"); });
+if (not safe.ok) {
+  print("caught parse error:", safe.kind);
+}
+
+removeFile("_goon_demo.json");
+print("cleanup: done");

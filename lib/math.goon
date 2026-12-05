@@ -1,0 +1,142 @@
+// Number theory and statistics helpers.
+//
+//   let m = import("math");
+//   print(m.gcd(12, 18));      // 6
+//   print(m.primes(20));      // [2, 3, 5, 7, 11, 13, 17, 19]
+
+function gcd(a, b) {
+  a = abs(a);
+  b = abs(b);
+  while (b != 0) {
+    let rest = a % b;
+    a = b;
+    b = rest;
+  }
+  return a;
+}
+
+function lcm(a, b) {
+  if (a == 0 or b == 0) {
+    return 0;
+  }
+  return abs(a * b) / gcd(a, b);
+}
+
+function factorial(n) {
+  let result = 1;
+  for i in range(2, n + 1) {
+    result *= i;
+  }
+  return result;
+}
+
+function fibonacci(n) {
+  let previous = 0;
+  let current = 1;
+  for i in range(0, n) {
+    let next = previous + current;
+    previous = current;
+    current = next;
+  }
+  return previous;
+}
+
+function isPrime(n) {
+  if (n < 2) {
+    return false;
+  }
+  let limit = int(sqrt(n));
+  for i in range(2, limit + 1) {
+    if (n % i == 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function primes(limit) {
+  let result = [];
+  for n in range(2, limit + 1) {
+    if (isPrime(n)) {
+      push(result, n);
+    }
+  }
+  return result;
+}
+
+function divisors(n) {
+  let result = [];
+  for i in range(1, abs(n) + 1) {
+    if (n % i == 0) {
+      push(result, i);
+    }
+  }
+  return result;
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function mean(values) {
+  if (len(values) == 0) {
+    return 0;
+  }
+  let total = 0;
+  for value in values {
+    total += value;
+  }
+  return total / len(values);
+}
+
+function median(values) {
+  if (len(values) == 0) {
+    return 0;
+  }
+  let sorted = sort(values);
+  let middle = int(len(sorted) / 2);
+  if (len(sorted) % 2 == 1) {
+    return sorted[middle];
+  }
+  return (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function variance(values) {
+  if (len(values) == 0) {
+    return 0;
+  }
+  let average = mean(values);
+  let total = 0;
+  for value in values {
+    total += (value - average) * (value - average);
+  }
+  return total / len(values);
+}
+
+function stddev(values) {
+  return sqrt(variance(values));
+}
+
+function distance(x1, y1, x2, y2) {
+  return hypot(x2 - x1, y2 - y1);
+}
+
+function degToRad(degrees) {
+  return degrees * PI / 180;
+}
+
+function radToDeg(radians) {
+  return radians * 180 / PI;
+}
+
+function roundTo(value, digits) {
+  let factor = pow(10, digits);
+  return round(value * factor) / factor;
+}
+
+function percent(part, whole) {
+  if (whole == 0) {
+    return 0;
+  }
+  return part / whole * 100;
+}

@@ -1,0 +1,79 @@
+// UTC date and time helpers for Unix timestamps.
+//
+//   let dt = import("datetime");
+//   print(dt.formatDateTime(clock()));
+
+function dateParts(timestamp) {
+  let seconds = int(timestamp);
+  let days = floor(seconds / 86400);
+  let remainder = seconds - days * 86400;
+  let hour = floor(remainder / 3600);
+  let minute = floor((remainder - hour * 3600) / 60);
+  let second = remainder - hour * 3600 - minute * 60;
+
+  // Howard Hinnant's civil-from-days algorithm.
+  let z = days + 719468;
+  let era = floor(z / 146097);
+  let dayOfEra = z - era * 146097;
+  let yearOfEra = floor((dayOfEra - floor(dayOfEra / 1460) + floor(dayOfEra / 36524) - floor(dayOfEra / 146096)) / 365);
+  let year = yearOfEra + era * 400;
+  let dayOfYear = dayOfEra - (365 * yearOfEra + floor(yearOfEra / 4) - floor(yearOfEra / 100));
+  let monthPart = floor((5 * dayOfYear + 2) / 153);
+  let day = dayOfYear - floor((153 * monthPart + 2) / 5) + 1;
+  let month = monthPart + 3;
+  if (monthPart >= 10) {
+    month = monthPart - 9;
+  }
+  if (month <= 2) {
+    year += 1;
+  }
+  return {year: year, month: month, day: day, hour: hour, minute: minute, second: second};
+}
+
+function _pad2(value) {
+  let text = str(value);
+  if (len(text) < 2) {
+    return "0" + text;
+  }
+  return text;
+}
+
+function formatDate(timestamp) {
+  let parts = dateParts(timestamp);
+  return str(parts.year) + "-" + _pad2(parts.month) + "-" + _pad2(parts.day);
+}
+
+function formatTime(timestamp) {
+  let parts = dateParts(timestamp);
+  return _pad2(parts.hour) + ":" + _pad2(parts.minute) + ":" + _pad2(parts.second);
+}
+
+function formatDateTime(timestamp) {
+  return formatDate(timestamp) + " " + formatTime(timestamp);
+}
+
+function isLeapYear(year) {
+  return (year % 4 == 0 and year % 100 != 0) or year % 400 == 0;
+}
+
+function daysInMonth(year, month) {
+  let days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (month == 2 and isLeapYear(year)) {
+    return 29;
+  }
+  return days[month - 1];
+}
+
+function formatDuration(seconds) {
+  let total = abs(int(seconds));
+  let hours = int(total / 3600);
+  let minutes = int((total - hours * 3600) / 60);
+  let rest = total - hours * 3600 - minutes * 60;
+  if (hours > 0) {
+    return str(hours) + "h " + _pad2(minutes) + "m " + _pad2(rest) + "s";
+  }
+  if (minutes > 0) {
+    return str(minutes) + "m " + _pad2(rest) + "s";
+  }
+  return str(rest) + "s";
+}

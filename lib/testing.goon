@@ -1,0 +1,105 @@
+// A tiny test runner.
+//
+//   let t = import("testing");
+//   t.test("addition", function() { t.assertEquals(1 + 1, 2); });
+//   t.exitWithSummary();
+//
+// A failing assertion stops the run with an error and a non-zero exit code.
+// Every assertion has a `...Msg` variant that takes an extra message.
+
+let _passed = 0;
+let _failed = 0;
+
+function test(name, callback) {
+  callback();
+  _passed += 1;
+  print("ok   " + name);
+}
+
+function assertEquals(actual, expected) {
+  assertEqualsMsg(actual, expected, nil);
+}
+
+function assertEqualsMsg(actual, expected, message) {
+  if (actual != expected) {
+    _failed += 1;
+    let label = message;
+    if (label == nil) {
+      label = "expected " + str(expected) + ", got " + str(actual);
+    }
+    error(label);
+  }
+}
+
+function assertNotEquals(actual, unexpected) {
+  assertNotEqualsMsg(actual, unexpected, nil);
+}
+
+function assertNotEqualsMsg(actual, unexpected, message) {
+  if (actual == unexpected) {
+    _failed += 1;
+    let label = message;
+    if (label == nil) {
+      label = "did not expect " + str(unexpected);
+    }
+    error(label);
+  }
+}
+
+function assertTrue(value) {
+  assertTrueMsg(value, nil);
+}
+
+function assertTrueMsg(value, message) {
+  if (not value) {
+    _failed += 1;
+    let label = message;
+    if (label == nil) {
+      label = "expected a truthy value, got " + str(value);
+    }
+    error(label);
+  }
+}
+
+function assertFalse(value) {
+  assertFalseMsg(value, nil);
+}
+
+function assertFalseMsg(value, message) {
+  if (value) {
+    _failed += 1;
+    let label = message;
+    if (label == nil) {
+      label = "expected a falsy value, got " + str(value);
+    }
+    error(label);
+  }
+}
+
+function assertNotNil(value) {
+  assertNotNilMsg(value, nil);
+}
+
+function assertNotNilMsg(value, message) {
+  if (value == nil) {
+    _failed += 1;
+    let label = message;
+    if (label == nil) {
+      label = "expected a value, got nil";
+    }
+    error(label);
+  }
+}
+
+function summary() {
+  print("");
+  print(str(_passed) + " passed, " + str(_failed) + " failed");
+  return {passed: _passed, failed: _failed};
+}
+
+function exitWithSummary() {
+  let results = summary();
+  if (results.failed > 0) {
+    exit(1);
+  }
+}

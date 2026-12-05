@@ -1,0 +1,77 @@
+// Random helpers on top of the `random` builtin.
+//
+//   let r = import("random");
+//   print(r.choice(["rock", "paper", "scissors"]));
+//   print(r.uuid4());
+
+function randomInt(minimum, maximum) {
+  if (maximum < minimum) {
+    let swap = minimum;
+    minimum = maximum;
+    maximum = swap;
+  }
+  return minimum + int(random(maximum - minimum + 1));
+}
+
+function shuffle(list) {
+  let copy = slice(list, 0, len(list));
+  if (len(copy) <= 1) {
+    return copy;
+  }
+  for i in range(len(copy) - 1, 0, -1) {
+    let j = int(random(i + 1));
+    let temporary = copy[i];
+    copy[i] = copy[j];
+    copy[j] = temporary;
+  }
+  return copy;
+}
+
+function choice(list) {
+  if (len(list) == 0) {
+    return nil;
+  }
+  return list[int(random(len(list)))];
+}
+
+function sample(list, count) {
+  return slice(shuffle(list), 0, min(count, len(list)));
+}
+
+function weightedChoice(items, weights) {
+  let total = 0;
+  for weight in weights {
+    total += weight;
+  }
+  if (total <= 0 or len(items) == 0) {
+    return nil;
+  }
+  let target = random() * total;
+  let running = 0;
+  for i in range(0, len(items)) {
+    running += weights[i];
+    if (target < running) {
+      return items[i];
+    }
+  }
+  return items[len(items) - 1];
+}
+
+function uuid4() {
+  let digits = "0123456789abcdef";
+  let result = "";
+  for i in range(0, 32) {
+    if (i == 8 or i == 12 or i == 16 or i == 20) {
+      result += "-";
+    }
+    let value = int(random(16));
+    if (i == 12) {
+      value = 4;
+    }
+    if (i == 16) {
+      value = value % 4 + 8;
+    }
+    result += digits[value];
+  }
+  return result;
+}

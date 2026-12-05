@@ -1,0 +1,54 @@
+// Lists, maps and algorithms: a quick tour of GOON's collections.
+
+let people = [
+  {name: "Ada", age: 36},
+  {name: "Linus", age: 25},
+  {name: "Grace", age: 45},
+];
+
+let names = [];
+for person in people {
+  push(names, person.name);
+}
+print("Names:", join(names, ", "));
+
+// sort is stable and accepts a comparison function.
+function byAgeDescending(a, b) {
+  return b.age - a.age;
+}
+let oldestFirst = sort(people, byAgeDescending);
+print("Oldest:", oldestFirst[0].name);
+
+// Count people in ten-year buckets.
+let buckets = {};
+for person in people {
+  let key = str(floor(person.age / 10) * 10);
+  let current = 0;
+  if (has(buckets, key)) {
+    current = buckets[key];
+  }
+  buckets[key] = current + 1;
+}
+print("Buckets:", buckets);
+
+// Filtering and mapping by hand.
+function filter(list, predicate) {
+  let result = [];
+  for element in list {
+    if (predicate(element)) {
+      push(result, element);
+    }
+  }
+  return result;
+}
+
+function namesOf(list) {
+  let result = [];
+  for element in list {
+    push(result, element.name);
+  }
+  return result;
+}
+
+let adults = filter(people, function(person) { return person.age >= 30; });
+print("Adults:", join(namesOf(adults), " and "));

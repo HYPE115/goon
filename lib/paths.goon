@@ -1,0 +1,120 @@
+// File path helpers (Windows and POSIX separators).
+//
+//   let p = import("paths");
+//   print(p.joinPath(["src", "main.goon"]));   // src/main.goon
+//   print(p.extension("src/main.goon"));       // .goon
+
+function joinPath(parts) {
+  let result = "";
+  for part in parts {
+    if (len(part) == 0) {
+      continue;
+    }
+    if (len(result) == 0) {
+      result = part;
+    } else if (endsWith(result, "/") or endsWith(result, "\\")) {
+      result += part;
+    } else {
+      result += "/" + part;
+    }
+  }
+  return result;
+}
+
+function _lastSeparator(path) {
+  let index = -1;
+  for i in range(0, len(path)) {
+    let ch = path[i];
+    if (ch == "/" or ch == "\\") {
+      index = i;
+    }
+  }
+  return index;
+}
+
+function dirname(path) {
+  let index = _lastSeparator(path);
+  if (index < 0) {
+    return ".";
+  }
+  if (index == 0) {
+    return path[0];
+  }
+  return slice(path, 0, index);
+}
+
+function basename(path) {
+  let index = _lastSeparator(path);
+  return slice(path, index + 1, len(path));
+}
+
+function extension(path) {
+  let name = basename(path);
+  let dot = -1;
+  for i in range(0, len(name)) {
+    if (name[i] == ".") {
+      dot = i;
+    }
+  }
+  if (dot < 0) {
+    return "";
+  }
+  return slice(name, dot, len(name));
+}
+
+function stem(path) {
+  let name = basename(path);
+  let dot = -1;
+  for i in range(0, len(name)) {
+    if (name[i] == ".") {
+      dot = i;
+    }
+  }
+  if (dot < 0) {
+    return name;
+  }
+  return slice(name, 0, dot);
+}
+
+function isAbsolute(path) {
+  if (startsWith(path, "/") or startsWith(path, "\\")) {
+    return true;
+  }
+  return len(path) > 1 and path[1] == ":";
+}
+
+function splitPath(path) {
+  return {dir: dirname(path), name: basename(path), ext: extension(path), stem: stem(path)};
+}
+
+function normalize(path) {
+  let absolute = isAbsolute(path);
+  let parts = [];
+  let current = "";
+  for i in range(0, len(path) + 1) {
+    let ch = "/";
+    if (i < len(path)) {
+      ch = path[i];
+    }
+    if (ch == "/" or ch == "\\") {
+      if (len(current) > 0 and current != ".") {
+        if (current == ".." and len(parts) > 0 and parts[len(parts) - 1] != "..") {
+          pop(parts);
+        } else {
+          push(parts, current);
+        }
+      }
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  let result = join(parts, "/");
+  if (absolute) {
+    return "/" + result;
+  }
+  if (len(result) == 0) {
+    return ".";
+  }
+  return result;
+}

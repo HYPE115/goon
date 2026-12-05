@@ -1,0 +1,183 @@
+// String helpers.
+//
+//   let s = import("strings");
+//   print(s.padLeft("7", 3, "0"));   // "007"
+
+function repeat(text, times) {
+  let result = "";
+  for i in range(0, times) {
+    result += text;
+  }
+  return result;
+}
+
+function padLeft(text, width) {
+  return padLeftWith(text, width, " ");
+}
+
+function padLeftWith(text, width, fill) {
+  let result = text;
+  while (len(result) < width) {
+    result = fill + result;
+  }
+  return result;
+}
+
+function padRight(text, width) {
+  return padRightWith(text, width, " ");
+}
+
+function padRightWith(text, width, fill) {
+  let result = text;
+  while (len(result) < width) {
+    result = result + fill;
+  }
+  return result;
+}
+
+function capitalize(text) {
+  if (len(text) == 0) {
+    return text;
+  }
+  return upper(text[0]) + slice(text, 1, len(text));
+}
+
+function title(text) {
+  let result = "";
+  let startOfWord = true;
+  for i in range(0, len(text)) {
+    let ch = text[i];
+    if (ch == " ") {
+      result += ch;
+      startOfWord = true;
+    } else if (startOfWord) {
+      result += upper(ch);
+      startOfWord = false;
+    } else {
+      result += ch;
+    }
+  }
+  return result;
+}
+
+function words(text) {
+  let cleaned = replace(replace(replace(text, "\r", " "), "\n", " "), "\t", " ");
+  let result = [];
+  for part in split(cleaned, " ") {
+    if (len(part) > 0) {
+      push(result, part);
+    }
+  }
+  return result;
+}
+
+function lines(text) {
+  return split(replace(text, "\r\n", "\n"), "\n");
+}
+
+// Lowercase alphanumeric words, used by the case converters.
+function _words(text) {
+  let result = [];
+  let current = "";
+  for i in range(0, len(text)) {
+    let ch = lower(text[i]);
+    let isLetter = ch >= "a" and ch <= "z";
+    let isDigit = ch >= "0" and ch <= "9";
+    if (isLetter or isDigit) {
+      current += ch;
+    } else if (len(current) > 0) {
+      push(result, current);
+      current = "";
+    }
+  }
+  if (len(current) > 0) {
+    push(result, current);
+  }
+  return result;
+}
+
+function camelCase(text) {
+  let parts = _words(text);
+  let result = "";
+  for i in range(0, len(parts)) {
+    if (i == 0) {
+      result += parts[i];
+    } else {
+      result += capitalize(parts[i]);
+    }
+  }
+  return result;
+}
+
+function snakeCase(text) {
+  return join(_words(text), "_");
+}
+
+function kebabCase(text) {
+  return join(_words(text), "-");
+}
+
+function stripPrefix(text, prefix) {
+  if (startsWith(text, prefix)) {
+    return slice(text, len(prefix), len(text));
+  }
+  return text;
+}
+
+function stripSuffix(text, suffix) {
+  if (endsWith(text, suffix)) {
+    return slice(text, 0, len(text) - len(suffix));
+  }
+  return text;
+}
+
+function truncate(text, maxLength) {
+  return truncateWith(text, maxLength, "...");
+}
+
+function truncateWith(text, maxLength, suffix) {
+  if (len(text) <= maxLength) {
+    return text;
+  }
+  if (maxLength <= len(suffix)) {
+    return slice(text, 0, maxLength);
+  }
+  return slice(text, 0, maxLength - len(suffix)) + suffix;
+}
+
+function escapeHtml(text) {
+  let result = replace(text, "&", "&amp;");
+  result = replace(result, "<", "&lt;");
+  result = replace(result, ">", "&gt;");
+  result = replace(result, "\"", "&quot;");
+  result = replace(result, "'", "&#39;");
+  return result;
+}
+
+function charAt(text, index) {
+  if (index < 0 or index >= len(text)) {
+    return "";
+  }
+  return text[index];
+}
+
+function countOf(text, needle) {
+  if (len(needle) == 0) {
+    return 0;
+  }
+  let total = 0;
+  for i in range(0, len(text) - len(needle) + 1) {
+    if (slice(text, i, i + len(needle)) == needle) {
+      total += 1;
+    }
+  }
+  return total;
+}
+
+function reverseString(text) {
+  let result = "";
+  for i in range(0, len(text)) {
+    result = text[i] + result;
+  }
+  return result;
+}

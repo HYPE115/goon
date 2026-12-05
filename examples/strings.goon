@@ -1,0 +1,27 @@
+// A tour of strings, character codes and math.
+
+let sentence = "GoOn is a small language.";
+print(sentence);
+print("length:", len(sentence));
+print("uppercase:", upper(sentence));
+print("words:", split(sentence, " "));
+print("first word:", split(sentence, " ")[0]);
+print("find 'small':", indexOf(sentence, "small"));
+print("without spaces:", replace(sentence, " ", "_"));
+
+let reversed = "";
+for i in range(len(sentence)) {
+  reversed = sentence[len(sentence) - 1 - i] + reversed;
+}
+print("reversed:", reversed);
+
+// Table of printable ASCII codes.
+let characters = [];
+for n in range(65, 91) {
+  push(characters, chr(n));
+}
+print("alphabet:", join(characters, ""));
+
+print("sqrt(2):", sqrt(2));
+print("2^10:", pow(2, 10));
+print("round(3.6):", round(3.6));

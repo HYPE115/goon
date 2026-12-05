@@ -1,0 +1,95 @@
+// Helpers for maps (dictionaries).
+//
+//   let m = import("maps");
+//   print(m.merge({a: 1}, {b: 2}));   // {a: 1, b: 2}
+
+function merge(left, right) {
+  let result = {};
+  for key in keys(left) {
+    result[key] = left[key];
+  }
+  for key in keys(right) {
+    result[key] = right[key];
+  }
+  return result;
+}
+
+function entries(map) {
+  let result = [];
+  for key in keys(map) {
+    push(result, {key: key, value: map[key]});
+  }
+  return result;
+}
+
+function fromEntries(list) {
+  let result = {};
+  for entry in list {
+    result[entry.key] = entry.value;
+  }
+  return result;
+}
+
+function pick(map, wanted) {
+  let result = {};
+  for key in wanted {
+    if (has(map, key)) {
+      result[key] = map[key];
+    }
+  }
+  return result;
+}
+
+function omit(map, unwanted) {
+  let result = {};
+  for key in keys(map) {
+    if (not contains(unwanted, key)) {
+      result[key] = map[key];
+    }
+  }
+  return result;
+}
+
+function invert(map) {
+  let result = {};
+  for key in keys(map) {
+    result[str(map[key])] = key;
+  }
+  return result;
+}
+
+function mapValues(map, callback) {
+  let result = {};
+  for key in keys(map) {
+    result[key] = callback(map[key]);
+  }
+  return result;
+}
+
+function filterKeys(map, callback) {
+  let result = {};
+  for key in keys(map) {
+    if (callback(key)) {
+      result[key] = map[key];
+    }
+  }
+  return result;
+}
+
+function getOr(map, key, fallback) {
+  if (has(map, key)) {
+    return map[key];
+  }
+  return fallback;
+}
+
+function deepGet(map, path, fallback) {
+  let current = map;
+  for key in path {
+    if (type(current) != "map" or not has(current, key)) {
+      return fallback;
+    }
+    current = current[key];
+  }
+  return current;
+}

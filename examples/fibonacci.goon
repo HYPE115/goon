@@ -1,0 +1,12 @@
+function fib(n) {
+  if (n < 2) {
+    return n;
+  }
+  return fib(n - 1) + fib(n - 2);
+}
+
+print("The first 15 Fibonacci numbers:");
+for n in range(15) {
+  write(fib(n), " ");
+}
+print();

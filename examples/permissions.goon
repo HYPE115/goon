@@ -1,0 +1,28 @@
+// Privilege rings and permissions.
+//
+// Run normally:            goon examples/permissions.goon
+// Start sandboxed:         goon --sandbox examples/permissions.goon
+// Start as kernel/admin:   goon --admin examples/permissions.goon
+
+print("ring:", ring(), "(" + perm().level + ")");
+print("admin:", isAdmin());
+print("can read files:", perm("fs.read"));
+
+let config = try(function() { return readFile("README.md"); });
+print("readFile ok:", config.ok);
+
+// Drop to the sandbox before running code you do not trust. From here on the
+// program keeps only `clock` and `exit`; the host cannot get them back.
+sandbox();
+print("ring now:", ring(), "(" + perm().level + ")");
+print("permissions:", permissions());
+
+let blocked = try(function() { return readFile("README.md"); });
+print("readFile ok:", blocked.ok);
+if (not blocked.ok) {
+  print("blocked:", blocked.error);
+}
+
+// Revoking is always allowed, granting needs `admin`.
+revoke("exit");
+print("can exit:", perm("exit"));

@@ -1,0 +1,263 @@
+// Functional helpers for lists.
+//
+//   let c = import("collections");
+//   let doubled = c.map([1, 2, 3], function(n) { return n * 2; });
+
+function map(list, callback) {
+  let result = [];
+  for item in list {
+    push(result, callback(item));
+  }
+  return result;
+}
+
+function filter(list, callback) {
+  let result = [];
+  for item in list {
+    if (callback(item)) {
+      push(result, item);
+    }
+  }
+  return result;
+}
+
+function reject(list, callback) {
+  return filter(list, function(item) { return not callback(item); });
+}
+
+function each(list, callback) {
+  for item in list {
+    callback(item);
+  }
+  return nil;
+}
+
+function reduce(list, callback, initial) {
+  let accumulator = initial;
+  for item in list {
+    accumulator = callback(accumulator, item);
+  }
+  return accumulator;
+}
+
+function flatMap(list, callback) {
+  return reduce(list, function(accumulator, item) {
+    for value in callback(item) {
+      push(accumulator, value);
+    }
+    return accumulator;
+  }, []);
+}
+
+function flatten(list) {
+  let result = [];
+  for item in list {
+    if (type(item) == "list") {
+      for value in item {
+        push(result, value);
+      }
+    } else {
+      push(result, item);
+    }
+  }
+  return result;
+}
+
+function unique(list) {
+  let seen = {};
+  let result = [];
+  for item in list {
+    let key = str(item);
+    if (type(item) == "map" or type(item) == "list") {
+      key = jsonStringify(item);
+    }
+    if (not has(seen, key)) {
+      seen[key] = true;
+      push(result, item);
+    }
+  }
+  return result;
+}
+
+function chunk(list, size) {
+  if (size <= 0) {
+    error("chunk size must be positive");
+  }
+  let result = [];
+  let current = [];
+  for item in list {
+    push(current, item);
+    if (len(current) == size) {
+      push(result, current);
+      current = [];
+    }
+  }
+  if (len(current) > 0) {
+    push(result, current);
+  }
+  return result;
+}
+
+function zip(left, right) {
+  let result = [];
+  for i in range(0, min(len(left), len(right))) {
+    push(result, [left[i], right[i]]);
+  }
+  return result;
+}
+
+function enumerate(list) {
+  let result = [];
+  for i in range(0, len(list)) {
+    push(result, {index: i, value: list[i]});
+  }
+  return result;
+}
+
+function sum(list) {
+  return reduce(list, function(total, value) { return total + value; }, 0);
+}
+
+function average(list) {
+  if (len(list) == 0) {
+    return 0;
+  }
+  return sum(list) / len(list);
+}
+
+function groupBy(list, callback) {
+  let groups = {};
+  for item in list {
+    let key = str(callback(item));
+    if (not has(groups, key)) {
+      groups[key] = [];
+    }
+    push(groups[key], item);
+  }
+  return groups;
+}
+
+function partition(list, callback) {
+  let yes = [];
+  let no = [];
+  for item in list {
+    if (callback(item)) {
+      push(yes, item);
+    } else {
+      push(no, item);
+    }
+  }
+  return {yes: yes, no: no};
+}
+
+function find(list, callback) {
+  for item in list {
+    if (callback(item)) {
+      return item;
+    }
+  }
+  return nil;
+}
+
+function findIndex(list, callback) {
+  for i in range(0, len(list)) {
+    if (callback(list[i])) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function take(list, count) {
+  return slice(list, 0, max(0, min(count, len(list))));
+}
+
+function drop(list, count) {
+  let start = max(0, min(count, len(list)));
+  return slice(list, start, len(list));
+}
+
+function windows(list, size) {
+  let result = [];
+  if (size <= 0) {
+    return result;
+  }
+  for i in range(0, len(list) - size + 1) {
+    push(result, slice(list, i, i + size));
+  }
+  return result;
+}
+
+function count(list, callback) {
+  let total = 0;
+  for item in list {
+    if (callback(item)) {
+      total += 1;
+    }
+  }
+  return total;
+}
+
+function all(list, callback) {
+  for item in list {
+    if (not callback(item)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function any(list, callback) {
+  for item in list {
+    if (callback(item)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function minBy(list, callback) {
+  if (len(list) == 0) {
+    return nil;
+  }
+  let best = list[0];
+  let bestScore = callback(best);
+  for item in list {
+    let score = callback(item);
+    if (score < bestScore) {
+      best = item;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+function maxBy(list, callback) {
+  if (len(list) == 0) {
+    return nil;
+  }
+  let best = list[0];
+  let bestScore = callback(best);
+  for item in list {
+    let score = callback(item);
+    if (score > bestScore) {
+      best = item;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+function sortBy(list, callback) {
+  return sort(list, function(left, right) {
+    let a = callback(left);
+    let b = callback(right);
+    if (a < b) {
+      return -1;
+    }
+    if (a > b) {
+      return 1;
+    }
+    return 0;
+  });
+}

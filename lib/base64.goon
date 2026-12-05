@@ -1,0 +1,112 @@
+// Base64 and hexadecimal encoding for byte strings.
+//
+// GOON strings are Unicode, so these helpers operate on code points 0-255.
+// They are meant for ASCII text and binary data read as characters.
+
+const _ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const _HEX = "0123456789abcdef";
+
+function base64Encode(text) {
+  let result = "";
+  let i = 0;
+  while (i < len(text)) {
+    let first = ord(text[i]);
+    let second = -1;
+    let third = -1;
+    if (i + 1 < len(text)) {
+      second = ord(text[i + 1]);
+    }
+    if (i + 2 < len(text)) {
+      third = ord(text[i + 2]);
+    }
+
+    let group = first * 65536;
+    if (second >= 0) {
+      group += second * 256;
+    }
+    if (third >= 0) {
+      group += third;
+    }
+
+    result += _ALPHABET[int(group / 262144) % 64];
+    result += _ALPHABET[int(group / 4096) % 64];
+    if (second >= 0) {
+      result += _ALPHABET[int(group / 64) % 64];
+    } else {
+      result += "=";
+    }
+    if (third >= 0) {
+      result += _ALPHABET[group % 64];
+    } else {
+      result += "=";
+    }
+    i += 3;
+  }
+  return result;
+}
+
+function base64Decode(text) {
+  let result = "";
+  let i = 0;
+  while (i < len(text)) {
+    let first = indexOf(_ALPHABET, text[i]);
+    let second = -1;
+    let third = -1;
+    let fourth = -1;
+    if (i + 1 < len(text)) {
+      second = indexOf(_ALPHABET, text[i + 1]);
+    }
+    if (i + 2 < len(text)) {
+      third = indexOf(_ALPHABET, text[i + 2]);
+    }
+    if (i + 3 < len(text)) {
+      fourth = indexOf(_ALPHABET, text[i + 3]);
+    }
+
+    let group = first * 262144;
+    if (second >= 0) {
+      group += second * 4096;
+    }
+    if (third >= 0) {
+      group += third * 64;
+    }
+    if (fourth >= 0) {
+      group += fourth;
+    }
+
+    result += chr(int(group / 65536));
+    if (third >= 0) {
+      result += chr(int(group / 256) % 256);
+    }
+    if (fourth >= 0) {
+      result += chr(group % 256);
+    }
+    i += 4;
+  }
+  return result;
+}
+
+function hexEncode(text) {
+  let result = "";
+  for i in range(0, len(text)) {
+    let value = ord(text[i]);
+    result += _HEX[int(value / 16) % 16];
+    result += _HEX[value % 16];
+  }
+  return result;
+}
+
+function hexDecode(text) {
+  let result = "";
+  let i = 0;
+  while (i + 1 < len(text)) {
+    let high = indexOf(_HEX, lower(text[i]));
+    let low = indexOf(_HEX, lower(text[i + 1]));
+    if (high < 0 or low < 0) {
+      error("invalid hexadecimal string: " + text);
+    }
+    result += chr(high * 16 + low);
+    i += 2;
+  }
+  return result;
+}

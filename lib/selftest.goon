@@ -1,0 +1,174 @@
+// Self-test for the GOON standard library.
+//
+//   goon lib/selftest.goon
+//   goon selfhost/goon.goon lib/selftest.goon
+
+let c = import("collections");
+let s = import("strings");
+let m = import("math");
+let maps = import("maps");
+let sets = import("sets");
+let paths = import("paths");
+let b64 = import("base64");
+let csv = import("csv");
+let rnd = import("random");
+let dt = import("datetime");
+let cli = import("cli");
+let colors = import("colors");
+let t = import("testing");
+
+t.test("collections: map, filter, reduce", function() {
+  t.assertEquals(c.map([1, 2, 3], function(n) { return n * 2; }), [2, 4, 6]);
+  t.assertEquals(c.filter([1, 2, 3, 4], function(n) { return n % 2 == 0; }), [2, 4]);
+  t.assertEquals(c.reduce([1, 2, 3], function(total, n) { return total + n; }, 0), 6);
+});
+
+t.test("collections: reshaping", function() {
+  t.assertEquals(c.unique([1, 2, 1, 3, 2]), [1, 2, 3]);
+  t.assertEquals(c.chunk([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+  t.assertEquals(c.zip([1, 2], ["a", "b"]), [[1, "a"], [2, "b"]]);
+  t.assertEquals(c.flatten([[1, 2], [3], 4]), [1, 2, 3, 4]);
+  t.assertEquals(c.windows([1, 2, 3, 4], 2), [[1, 2], [2, 3], [3, 4]]);
+});
+
+t.test("collections: aggregates", function() {
+  t.assertEquals(c.sum([1, 2, 3]), 6);
+  t.assertEquals(c.average([2, 4, 6]), 4);
+  t.assertEquals(c.find([1, 5, 9], function(n) { return n > 4; }), 5);
+  t.assertEquals(c.findIndex([1, 5, 9], function(n) { return n > 4; }), 1);
+  t.assertEquals(c.count([1, 2, 3], function(n) { return n > 1; }), 2);
+  t.assertTrue(c.all([2, 4], function(n) { return n % 2 == 0; }));
+  t.assertTrue(c.any([1, 2], function(n) { return n == 2; }));
+  t.assertEquals(c.maxBy([{n: 1}, {n: 7}], function(item) { return item.n; }).n, 7);
+  t.assertEquals(c.sortBy([3, 1, 2], function(n) { return n; }), [1, 2, 3]);
+});
+
+t.test("strings: padding and case", function() {
+  t.assertEquals(s.padLeftWith("7", 3, "0"), "007");
+  t.assertEquals(s.padRightWith("7", 3, "."), "7..");
+  t.assertEquals(s.repeat("ab", 2), "abab");
+  t.assertEquals(s.capitalize("goon"), "Goon");
+  t.assertEquals(s.camelCase("hello world again"), "helloWorldAgain");
+  t.assertEquals(s.snakeCase("Hello World"), "hello_world");
+  t.assertEquals(s.kebabCase("Hello World"), "hello-world");
+});
+
+t.test("strings: text utilities", function() {
+  t.assertEquals(s.words("  a  b\tc "), ["a", "b", "c"]);
+  t.assertEquals(s.truncateWith("abcdef", 5, ".."), "abc..");
+  t.assertEquals(s.stripPrefix("unhappy", "un"), "happy");
+  t.assertEquals(s.stripSuffix("file.goon", ".goon"), "file");
+  t.assertEquals(s.countOf("banana", "ana"), 2);
+  t.assertEquals(s.reverseString("abc"), "cba");
+  t.assertEquals(s.escapeHtml("<a & b>"), "&lt;a &amp; b&gt;");
+});
+
+t.test("math: number theory", function() {
+  t.assertEquals(m.gcd(12, 18), 6);
+  t.assertEquals(m.lcm(4, 6), 12);
+  t.assertEquals(m.factorial(5), 120);
+  t.assertEquals(m.fibonacci(10), 55);
+  t.assertTrue(m.isPrime(97));
+  t.assertFalse(m.isPrime(91));
+  t.assertEquals(m.primes(10), [2, 3, 5, 7]);
+  t.assertEquals(m.divisors(6), [1, 2, 3, 6]);
+});
+
+t.test("math: statistics", function() {
+  t.assertEquals(m.mean([2, 4, 6]), 4);
+  t.assertEquals(m.median([3, 1, 2]), 2);
+  t.assertEquals(m.median([1, 2, 3, 4]), 2.5);
+  t.assertEquals(m.variance([2, 4, 6]), 8 / 3);
+  t.assertEquals(m.roundTo(3.14159, 2), 3.14);
+  t.assertEquals(m.lerp(0, 10, 0.5), 5);
+  t.assertEquals(m.distance(0, 0, 3, 4), 5);
+});
+
+t.test("maps", function() {
+  t.assertEquals(maps.merge({a: 1}, {b: 2}), {a: 1, b: 2});
+  t.assertEquals(maps.pick({a: 1, b: 2}, ["a"]), {a: 1});
+  t.assertEquals(maps.omit({a: 1, b: 2}, ["b"]), {a: 1});
+  t.assertEquals(maps.invert({a: "x"}), {x: "a"});
+  t.assertEquals(maps.getOr({a: 1}, "b", 9), 9);
+  t.assertEquals(maps.deepGet({a: {b: 2}}, ["a", "b"], 0), 2);
+  t.assertEquals(maps.fromEntries(maps.entries({a: 1})), {a: 1});
+});
+
+t.test("sets", function() {
+  let left = sets.set(["a", "b"]);
+  let right = sets.set(["b", "c"]);
+  t.assertEquals(sets.size(left), 2);
+  t.assertTrue(sets.hasValue(left, "a"));
+  t.assertEquals(sets.size(sets.union(left, right)), 3);
+  t.assertEquals(sets.size(sets.intersection(left, right)), 1);
+  t.assertEquals(sets.size(sets.difference(left, right)), 1);
+  t.assertTrue(sets.isSubset(sets.set(["a"]), left));
+});
+
+t.test("paths", function() {
+  t.assertEquals(paths.joinPath(["src", "lib", "a.goon"]), "src/lib/a.goon");
+  t.assertEquals(paths.dirname("src/lib/a.goon"), "src/lib");
+  t.assertEquals(paths.basename("src/lib/a.goon"), "a.goon");
+  t.assertEquals(paths.extension("src/lib/a.goon"), ".goon");
+  t.assertEquals(paths.stem("src/lib/a.goon"), "a");
+  t.assertEquals(paths.normalize("a/./b/../c"), "a/c");
+  t.assertTrue(paths.isAbsolute("C:/goon"));
+  t.assertFalse(paths.isAbsolute("src/a"));
+});
+
+t.test("base64 and hex", function() {
+  t.assertEquals(b64.base64Encode("hello"), "aGVsbG8=");
+  t.assertEquals(b64.base64Decode("aGVsbG8="), "hello");
+  t.assertEquals(b64.base64Encode(""), "");
+  t.assertEquals(b64.hexEncode("Go"), "476f");
+  t.assertEquals(b64.hexDecode("476f"), "Go");
+});
+
+t.test("csv", function() {
+  let rows = csv.parseCsv("name,age\nAda,36\nLinus,25\n");
+  t.assertEquals(rows, [["name", "age"], ["Ada", "36"], ["Linus", "25"]]);
+  t.assertEquals(csv.parseCsv("a,\"b,c\",d"), [["a", "b,c", "d"]]);
+  t.assertEquals(csv.toCsv([["a", "b,c"]]), "a,\"b,c\"");
+});
+
+t.test("random", function() {
+  let shuffled = rnd.shuffle([1, 2, 3, 4, 5]);
+  t.assertEquals(len(shuffled), 5);
+  t.assertNotNil(rnd.choice([1, 2, 3]));
+  t.assertEquals(len(rnd.sample([1, 2, 3, 4], 2)), 2);
+  for i in range(0, 20) {
+    let value = rnd.randomInt(3, 7);
+    t.assertTrue(value >= 3 and value <= 7);
+  }
+  t.assertEquals(len(rnd.uuid4()), 36);
+});
+
+t.test("datetime", function() {
+  t.assertEquals(dt.formatDate(0), "1970-01-01");
+  t.assertEquals(dt.formatDateTime(0), "1970-01-01 00:00:00");
+  t.assertEquals(dt.formatDate(1700000000), "2023-11-14");
+  t.assertTrue(dt.isLeapYear(2024));
+  t.assertFalse(dt.isLeapYear(2023));
+  t.assertEquals(dt.daysInMonth(2024, 2), 29);
+  t.assertEquals(dt.formatDuration(3661), "1h 01m 01s");
+});
+
+t.test("cli", function() {
+  let parsed = cli.parseArgs(
+    ["--verbose", "--out", "dist", "--name=x", "file.goon"],
+    {flags: ["verbose"], options: ["out", "name"]}
+  );
+  t.assertTrue(parsed.flags.verbose);
+  t.assertEquals(parsed.options.out, "dist");
+  t.assertEquals(parsed.options.name, "x");
+  t.assertEquals(parsed.positionals, ["file.goon"]);
+});
+
+t.test("colors", function() {
+  t.assertEquals(colors.hexToRgb("#2563eb"), [37, 99, 235]);
+  t.assertEquals(colors.rgbToHex([37, 99, 235]), "#2563eb");
+  t.assertEquals(colors.mix([0, 0, 0], [255, 255, 255], 0.5), [128, 128, 128]);
+  t.assertTrue(colors.luminance([255, 255, 255]) > colors.luminance([0, 0, 0]));
+});
+
+t.exitWithSummary();

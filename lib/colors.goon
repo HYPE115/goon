@@ -1,0 +1,66 @@
+// RGB color helpers. Colors are [red, green, blue] lists with values 0-255.
+//
+//   let c = import("colors");
+//   print(c.hexToRgb("#2563eb"));     // [37, 99, 235]
+//   print(c.rgbToHex([37, 99, 235])); // #2563eb
+
+const _HEX = "0123456789abcdef";
+
+function _hexDigit(ch) {
+  let value = indexOf(_HEX, lower(ch));
+  if (value < 0) {
+    error("invalid hexadecimal digit: " + ch);
+  }
+  return value;
+}
+
+function _hexPair(text) {
+  return _hexDigit(text[0]) * 16 + _hexDigit(text[1]);
+}
+
+function _clampChannel(value) {
+  return max(0, min(255, round(value)));
+}
+
+function _channelHex(value) {
+  let channel = _clampChannel(value);
+  return _HEX[int(channel / 16) % 16] + _HEX[channel % 16];
+}
+
+function hexToRgb(hex) {
+  let text = hex;
+  if (startsWith(text, "#")) {
+    text = slice(text, 1, len(text));
+  }
+  if (len(text) == 3) {
+    text = text[0] + text[0] + text[1] + text[1] + text[2] + text[2];
+  }
+  if (len(text) != 6) {
+    error("expected a 3 or 6 digit hexadecimal color, got: " + hex);
+  }
+  return [_hexPair(slice(text, 0, 2)), _hexPair(slice(text, 2, 4)), _hexPair(slice(text, 4, 6))];
+}
+
+function rgbToHex(rgb) {
+  return "#" + _channelHex(rgb[0]) + _channelHex(rgb[1]) + _channelHex(rgb[2]);
+}
+
+function mix(first, second, amount) {
+  return [
+    _clampChannel(first[0] + (second[0] - first[0]) * amount),
+    _clampChannel(first[1] + (second[1] - first[1]) * amount),
+    _clampChannel(first[2] + (second[2] - first[2]) * amount),
+  ];
+}
+
+function lighten(rgb, amount) {
+  return mix(rgb, [255, 255, 255], amount);
+}
+
+function darken(rgb, amount) {
+  return mix(rgb, [0, 0, 0], amount);
+}
+
+function luminance(rgb) {
+  return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+}
