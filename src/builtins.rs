@@ -1445,8 +1445,8 @@ pub fn call(
         UiWindow => {
             exact(name, &args, 3)?;
             let title = string_arg(name, &args, 0)?;
-            let width = integer_arg(name, &args, 1)? as i32;
-            let height = integer_arg(name, &args, 2)? as i32;
+            let width = coordinate_arg(name, &args, 1)?;
+            let height = coordinate_arg(name, &args, 2)?;
             let hwnd = crate::ui::create_window(&title, width, height)
                 .map_err(|e| error(format!("'{}': {}", name, e)))?;
             Ok(Value::Number(hwnd as f64))
@@ -1474,10 +1474,10 @@ pub fn call(
             let hwnd = ui_handle(name, &args, 0)?;
             let text = string_arg(name, &args, 1)?;
             let checked = truthy(&args[2]);
-            let x = integer_arg(name, &args, 3)? as i32;
-            let y = integer_arg(name, &args, 4)? as i32;
-            let w = integer_arg(name, &args, 5)? as i32;
-            let h = integer_arg(name, &args, 6)? as i32;
+            let x = coordinate_arg(name, &args, 3)?;
+            let y = coordinate_arg(name, &args, 4)?;
+            let w = coordinate_arg(name, &args, 5)?;
+            let h = coordinate_arg(name, &args, 6)?;
             let handle = crate::ui::add_checkbox(hwnd, &text, checked, x, y, w, h)
                 .map_err(|e| error(format!("'{}': {}", name, e)))?;
             Ok(Value::Number(handle as f64))
@@ -1758,8 +1758,8 @@ pub fn call(
                 )));
             }
             let title = string_arg(name, &args, 0)?;
-            let width = integer_arg(name, &args, 1)? as i32;
-            let height = integer_arg(name, &args, 2)? as i32;
+            let width = coordinate_arg(name, &args, 1)?;
+            let height = coordinate_arg(name, &args, 2)?;
             let options = window_options_arg(name, args.get(3))?;
             let hwnd = crate::ui::create_window_styled(&title, width, height, &options)
                 .map_err(|e| error(format!("'{}': {}", name, e)))?;
@@ -1973,10 +1973,10 @@ pub fn call(
         UiFillRect => {
             exact(name, &args, 6)?;
             let canvas = ui_handle(name, &args, 0)?;
-            let x = integer_arg(name, &args, 1)? as i32;
-            let y = integer_arg(name, &args, 2)? as i32;
-            let width = integer_arg(name, &args, 3)? as i32;
-            let height = integer_arg(name, &args, 4)? as i32;
+            let x = coordinate_arg(name, &args, 1)?;
+            let y = coordinate_arg(name, &args, 2)?;
+            let width = coordinate_arg(name, &args, 3)?;
+            let height = coordinate_arg(name, &args, 4)?;
             let color = color_value(name, &args[5])?;
             crate::ui::canvas_fill_rect(canvas, x, y, width, height, color)
                 .map_err(|e| error(format!("'{}': {}", name, e)))?;
@@ -1990,13 +1990,13 @@ pub fn call(
                 )));
             }
             let canvas = ui_handle(name, &args, 0)?;
-            let x = integer_arg(name, &args, 1)? as i32;
-            let y = integer_arg(name, &args, 2)? as i32;
-            let width = integer_arg(name, &args, 3)? as i32;
-            let height = integer_arg(name, &args, 4)? as i32;
+            let x = coordinate_arg(name, &args, 1)?;
+            let y = coordinate_arg(name, &args, 2)?;
+            let width = coordinate_arg(name, &args, 3)?;
+            let height = coordinate_arg(name, &args, 4)?;
             let color = color_value(name, &args[5])?;
             let line_width = if args.len() > 6 {
-                integer_arg(name, &args, 6)? as i32
+                coordinate_arg(name, &args, 6)?
             } else {
                 1
             };
@@ -2007,11 +2007,11 @@ pub fn call(
         UiFillRoundRect => {
             exact(name, &args, 7)?;
             let canvas = ui_handle(name, &args, 0)?;
-            let x = integer_arg(name, &args, 1)? as i32;
-            let y = integer_arg(name, &args, 2)? as i32;
-            let width = integer_arg(name, &args, 3)? as i32;
-            let height = integer_arg(name, &args, 4)? as i32;
-            let radius = integer_arg(name, &args, 5)? as i32;
+            let x = coordinate_arg(name, &args, 1)?;
+            let y = coordinate_arg(name, &args, 2)?;
+            let width = coordinate_arg(name, &args, 3)?;
+            let height = coordinate_arg(name, &args, 4)?;
+            let radius = coordinate_arg(name, &args, 5)?;
             let color = color_value(name, &args[6])?;
             crate::ui::canvas_fill_round_rect(canvas, x, y, width, height, radius, color)
                 .map_err(|e| error(format!("'{}': {}", name, e)))?;
@@ -2025,14 +2025,14 @@ pub fn call(
                 )));
             }
             let canvas = ui_handle(name, &args, 0)?;
-            let x = integer_arg(name, &args, 1)? as i32;
-            let y = integer_arg(name, &args, 2)? as i32;
-            let width = integer_arg(name, &args, 3)? as i32;
-            let height = integer_arg(name, &args, 4)? as i32;
-            let radius = integer_arg(name, &args, 5)? as i32;
+            let x = coordinate_arg(name, &args, 1)?;
+            let y = coordinate_arg(name, &args, 2)?;
+            let width = coordinate_arg(name, &args, 3)?;
+            let height = coordinate_arg(name, &args, 4)?;
+            let radius = coordinate_arg(name, &args, 5)?;
             let color = color_value(name, &args[6])?;
             let line_width = if args.len() > 7 {
-                integer_arg(name, &args, 7)? as i32
+                coordinate_arg(name, &args, 7)?
             } else {
                 1
             };
@@ -2050,13 +2050,13 @@ pub fn call(
                 )));
             }
             let canvas = ui_handle(name, &args, 0)?;
-            let x1 = integer_arg(name, &args, 1)? as i32;
-            let y1 = integer_arg(name, &args, 2)? as i32;
-            let x2 = integer_arg(name, &args, 3)? as i32;
-            let y2 = integer_arg(name, &args, 4)? as i32;
+            let x1 = coordinate_arg(name, &args, 1)?;
+            let y1 = coordinate_arg(name, &args, 2)?;
+            let x2 = coordinate_arg(name, &args, 3)?;
+            let y2 = coordinate_arg(name, &args, 4)?;
             let color = color_value(name, &args[5])?;
             let line_width = if args.len() > 6 {
-                integer_arg(name, &args, 6)? as i32
+                coordinate_arg(name, &args, 6)?
             } else {
                 1
             };
@@ -2072,12 +2072,12 @@ pub fn call(
                 )));
             }
             let canvas = ui_handle(name, &args, 0)?;
-            let center_x = integer_arg(name, &args, 1)? as i32;
-            let center_y = integer_arg(name, &args, 2)? as i32;
-            let radius = integer_arg(name, &args, 3)? as i32;
+            let center_x = coordinate_arg(name, &args, 1)?;
+            let center_y = coordinate_arg(name, &args, 2)?;
+            let radius = coordinate_arg(name, &args, 3)?;
             let color = color_value(name, &args[4])?;
             let line_width = if args.len() > 5 {
-                integer_arg(name, &args, 5)? as i32
+                coordinate_arg(name, &args, 5)?
             } else {
                 1
             };
@@ -2088,9 +2088,9 @@ pub fn call(
         UiFillCircle => {
             exact(name, &args, 5)?;
             let canvas = ui_handle(name, &args, 0)?;
-            let center_x = integer_arg(name, &args, 1)? as i32;
-            let center_y = integer_arg(name, &args, 2)? as i32;
-            let radius = integer_arg(name, &args, 3)? as i32;
+            let center_x = coordinate_arg(name, &args, 1)?;
+            let center_y = coordinate_arg(name, &args, 2)?;
+            let radius = coordinate_arg(name, &args, 3)?;
             let color = color_value(name, &args[4])?;
             crate::ui::canvas_fill_circle(canvas, center_x, center_y, radius, color)
                 .map_err(|e| error(format!("'{}': {}", name, e)))?;
@@ -2104,13 +2104,13 @@ pub fn call(
                 )));
             }
             let canvas = ui_handle(name, &args, 0)?;
-            let x = integer_arg(name, &args, 1)? as i32;
-            let y = integer_arg(name, &args, 2)? as i32;
-            let width = integer_arg(name, &args, 3)? as i32;
-            let height = integer_arg(name, &args, 4)? as i32;
+            let x = coordinate_arg(name, &args, 1)?;
+            let y = coordinate_arg(name, &args, 2)?;
+            let width = coordinate_arg(name, &args, 3)?;
+            let height = coordinate_arg(name, &args, 4)?;
             let color = color_value(name, &args[5])?;
             let line_width = if args.len() > 6 {
-                integer_arg(name, &args, 6)? as i32
+                coordinate_arg(name, &args, 6)?
             } else {
                 1
             };
@@ -2121,10 +2121,10 @@ pub fn call(
         UiFillEllipse => {
             exact(name, &args, 6)?;
             let canvas = ui_handle(name, &args, 0)?;
-            let x = integer_arg(name, &args, 1)? as i32;
-            let y = integer_arg(name, &args, 2)? as i32;
-            let width = integer_arg(name, &args, 3)? as i32;
-            let height = integer_arg(name, &args, 4)? as i32;
+            let x = coordinate_arg(name, &args, 1)?;
+            let y = coordinate_arg(name, &args, 2)?;
+            let width = coordinate_arg(name, &args, 3)?;
+            let height = coordinate_arg(name, &args, 4)?;
             let color = color_value(name, &args[5])?;
             crate::ui::canvas_fill_ellipse(canvas, x, y, width, height, color)
                 .map_err(|e| error(format!("'{}': {}", name, e)))?;
@@ -2139,8 +2139,8 @@ pub fn call(
             }
             let canvas = ui_handle(name, &args, 0)?;
             let text = string_arg(name, &args, 1)?;
-            let x = integer_arg(name, &args, 2)? as i32;
-            let y = integer_arg(name, &args, 3)? as i32;
+            let x = coordinate_arg(name, &args, 2)?;
+            let y = coordinate_arg(name, &args, 3)?;
             let color = color_value(name, &args[4])?;
             let style = text_style_arg(name, args.get(5))?;
             let (width, height) = crate::ui::canvas_draw_text(canvas, &text, x, y, color, &style)
@@ -2173,10 +2173,10 @@ pub fn call(
                 )));
             }
             let canvas = ui_handle(name, &args, 0)?;
-            let x = integer_arg(name, &args, 1)? as i32;
-            let y = integer_arg(name, &args, 2)? as i32;
-            let width = integer_arg(name, &args, 3)? as i32;
-            let height = integer_arg(name, &args, 4)? as i32;
+            let x = coordinate_arg(name, &args, 1)?;
+            let y = coordinate_arg(name, &args, 2)?;
+            let width = coordinate_arg(name, &args, 3)?;
+            let height = coordinate_arg(name, &args, 4)?;
             let start = color_value(name, &args[5])?;
             let end = color_value(name, &args[6])?;
             let vertical = args.get(7).map(truthy).unwrap_or(true);
@@ -2193,15 +2193,15 @@ pub fn call(
             }
             let canvas = ui_handle(name, &args, 0)?;
             let path = string_arg(name, &args, 1)?;
-            let x = integer_arg(name, &args, 2)? as i32;
-            let y = integer_arg(name, &args, 3)? as i32;
+            let x = coordinate_arg(name, &args, 2)?;
+            let y = coordinate_arg(name, &args, 3)?;
             let width = if args.len() > 4 {
-                integer_arg(name, &args, 4)? as i32
+                coordinate_arg(name, &args, 4)?
             } else {
                 0
             };
             let height = if args.len() > 5 {
-                integer_arg(name, &args, 5)? as i32
+                coordinate_arg(name, &args, 5)?
             } else {
                 0
             };
