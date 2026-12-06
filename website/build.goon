@@ -1,0 +1,1653 @@
+// Generates the GOON website into website/dist.
+//
+//   goon website/build.goon
+//
+// People who write GOON are gooners. A coding session in GOON is gooning.
+
+let h = import("html");
+let css = import("css");
+let web = import("web");
+let paths = import("paths");
+let memory = import("memory");
+
+let outDir = paths.joinPath([paths.dirname(scriptPath()), "dir"]);
+
+// ------------------------------- Shared chrome ------------------------------
+
+function head(title, description) {
+  return [
+    h.voidTag("meta", {name: "viewport", content: "width=device-width, initial-scale=1"}),
+    h.voidTag("meta", {name: "description", content: description}),
+    h.voidTag("link", {rel: "preconnect", href: "https://fonts.googleapis.com"}),
+    h.voidTag("link", {rel: "preconnect", href: "https://fonts.gstatic.com", crossorigin: ""}),
+    h.voidTag("link", {
+      rel: "stylesheet",
+      href: "https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=IBM+Plex+Mono:ital,wght@0,400;0,500;1,400&display=swap",
+    }),
+    h.voidTag("link", {rel: "icon", type: "image/png", href: "icon.png"}),
+    web.stylesheetLink("style.css"),
+  ];
+}
+
+function nav(current) {
+  let items = [
+    {href: "index.html", label: "home", key: "home"},
+    {href: "docs.html", label: "docs", key: "docs"},
+    {href: "library.html", label: "library", key: "library"},
+    {href: "examples.html", label: "examples", key: "examples"},
+    {href: "download.html", label: "download", key: "download"},
+    {href: "about.html", label: "about", key: "about"},
+  ];
+  let links = [];
+  for item in items {
+    let extra = "";
+    if (item.key == current) {
+      extra = " active";
+    }
+    push(links, h.tag("a", {href: item.href, class: "nav-link" + extra}, h.text(item.label)));
+  }
+  return h.tag("nav", {class: "nav"}, links);
+}
+
+function header(current) {
+  return h.tag("header", {class: "topbar"}, [
+    h.tag("a", {href: "index.html", class: "brand"}, [
+      h.voidTag("img", {src: "icon.png", alt: "GOON logo", class: "brand-logo"}),
+      h.text("GOON"),
+      h.raw("<span class=\"cursor\">_</span>"),
+    ]),
+    nav(current),
+  ]);
+}
+
+function ticker() {
+  let phrase = "GOONING IN PROGRESS ✦ GOONERS WELCOME ✦ ZERO DEPENDENCIES ✦ SELF-HOSTED ✦ ";
+  let repeated = "";
+  for i in range(0, 8) {
+    repeated += phrase;
+  }
+  return h.raw(
+    "<div class=\"ticker\" aria-hidden=\"true\"><div class=\"ticker-track\">" +
+    h.escape(repeated) +
+    "</div></div>"
+  );
+}
+
+function footer() {
+  return h.tag("footer", {class: "footer"}, [
+    h.tag("p", {class: "footer-big"}, h.text("keep gooning.")),
+    h.tag("p", {class: "footer-small"}, h.text(
+      "GOON is a small language built by gooners, for gooners © 2026"
+    )),
+  ]);
+}
+
+function page(title, description, current, body) {
+  return h.document(title, head(title, description), [
+    h.tag("div", {class: "grain"}, ""),
+    header(current),
+    ticker(),
+    h.tag("main", nil, body),
+    footer(),
+  ]);
+}
+
+function sectionLabel(label) {
+  return h.tag("p", {class: "section-label"}, [
+    h.raw("<span class=\"section-mark\">+</span>"),
+    h.text(label),
+  ]);
+}
+
+// ---------------------------------- Index -----------------------------------
+
+function hero() {
+  return h.tag("section", {class: "hero"}, [
+    h.tag("div", {class: "hero-copy"}, [
+      h.tag("p", {class: "eyebrow rise"}, h.text("a small language, written by gooners")),
+      h.tag("h1", {class: "hero-title rise"}, [
+        h.text("G"),
+        h.text("O"),
+        h.raw("<span class=\"hero-o\">O</span>"),
+        h.text("N"),
+      ]),
+      h.tag("p", {class: "lede rise"}, h.text(
+        "GOON is a tiny dynamic language with lists, maps, closures, a standard " +
+        "library written in itself, and a self-hosted interpreter. It runs on a " +
+        "Rust binary, a good stack and zero dependencies."
+      )),
+      h.tag("div", {class: "hero-actions rise"}, [
+        h.tag("a", {href: "docs.html", class: "button button-lime"}, h.text("read the docs →")),
+        h.tag("a", {href: "library.html", class: "button"}, h.text("browse the library")),
+        h.tag("a", {href: "about.html", class: "button"}, h.text("read the lore →")),
+      ]),
+    ]),
+    terminal(),
+  ]);
+}
+
+function terminal() {
+  // The code shown in the terminal: it reads a name with input() and greets it.
+  let codeHtml =
+    "<code><span class=\"tok-key\">function</span> <span class=\"tok-fn\">greet</span>(name) {\n" +
+    "  <span class=\"tok-key\">return</span> <span class=\"tok-str\">\"hello \"</span> + name;\n" +
+    "}\n\n" +
+    "<span class=\"tok-key\">let</span> who = <span class=\"tok-fn\">input</span>(<span class=\"tok-str\">\"your name? \"</span>);\n" +
+    "<span class=\"tok-fn\">print</span>(<span class=\"tok-fn\">greet</span>(who));</code>";
+
+  // Interactive demo: like input(), nothing is printed until Enter is pressed.
+  let script =
+    "const field = document.getElementById('goon-input');\n" +
+    "const output = document.getElementById('goon-output');\n" +
+    "field.addEventListener('keydown', function(event) {\n" +
+    "  if (event.key !== 'Enter') { return; }\n" +
+    "  const who = field.value.trim();\n" +
+    "  output.textContent += 'hello ' + (who.length > 0 ? who : 'gooner') + '\\n';\n" +
+    "  field.value = '';\n" +
+    "});";
+
+  return h.tag("div", {class: "terminal rise"}, [
+    h.tag("div", {class: "terminal-bar"}, [
+      h.raw("<span class=\"light red\"></span><span class=\"light yellow\"></span><span class=\"light green\"></span>"),
+      h.tag("span", {class: "terminal-title"}, h.text("gooning.goon")),
+    ]),
+    h.tag("pre", {class: "terminal-code"}, h.raw(codeHtml)),
+    h.tag("div", {class: "terminal-foot"}, [
+      h.raw("<span class=\"prompt\">goon&gt;</span>"),
+      h.voidTag("input", {
+        id: "goon-input",
+        class: "terminal-input",
+        type: "text",
+        placeholder: "your name?",
+        autocomplete: "off",
+        spellcheck: "false",
+      }),
+    ]),
+    h.tag("pre", {id: "goon-output", class: "terminal-output"}, ""),
+    h.tag("script", nil, h.raw(script)),
+  ]);
+}
+
+function definitions() {
+  return h.tag("section", {class: "definitions"}, [
+    h.tag("article", {class: "card card-lime"}, [
+      h.tag("p", {class: "card-index"}, h.text("01")),
+      h.tag("h2", {class: "card-title"}, h.text("gooner")),
+      h.tag("p", {class: "card-body"}, h.text(
+        "A person who writes GOON. Curious, contrarian, allergic to boilerplate. " +
+        "Usually found deep in a gooning session, muttering about closures."
+      )),
+    ]),
+    h.tag("article", {class: "card card-rust"}, [
+      h.tag("p", {class: "card-index"}, h.text("02")),
+      h.tag("h2", {class: "card-title"}, h.text("gooning")),
+      h.tag("p", {class: "card-body"}, h.text(
+        "A coding session in GOON. Starts with a REPL prompt, ends when the " +
+        "interpreter runs itself. Side effects include weird file names and " +
+        "an unreasonable affection for the standard library."
+      )),
+    ]),
+  ]);
+}
+
+function features() {
+  let items = [
+    {number: "01", title: "tiny", body: "A lexer, a parser and an evaluator small enough to read in an afternoon."},
+    {number: "02", title: "dynamic", body: "Lists, maps, closures and first-class functions without ceremony."},
+    {number: "03", title: "self-hosted", body: "The interpreter is written in GOON. It runs itself."},
+    {number: "04", title: "zero deps", body: "One Rust binary."},
+  ];
+  let cards = [];
+  for item in items {
+    push(cards, h.tag("article", {class: "feature"}, [
+      h.tag("span", {class: "feature-number"}, h.text(item.number)),
+      h.tag("h3", {class: "feature-title"}, h.text(item.title)),
+      h.tag("p", {class: "feature-body"}, h.text(item.body)),
+    ]));
+  }
+  return h.tag("section", {class: "features"}, cards);
+}
+
+function codeSection() {
+  return h.tag("section", {class: "code-section"}, [
+    h.tag("div", {class: "section-head"}, [
+      sectionLabel("hello, gooner"),
+      h.tag("h2", {class: "section-title"}, h.text("every session starts with a hello.")),
+      h.tag("p", {class: "section-body"}, h.text(
+        "No build step, no package manager, no config file. Open the REPL and start gooning."
+      )),
+    ]),
+    h.tag("div", {class: "code-card"}, [
+      h.tag("pre", {class: "code-block"}, h.raw(
+        "<code><span class=\"tok-key\">let</span> greeting = <span class=\"tok-str\">\"Hello, world!\"</span>;\n" +
+        "<span class=\"tok-fn\">print</span>(greeting);\n" +
+        "\n" +
+        "<span class=\"tok-comment\">// Hello, world!</span></code>"
+      )),
+    ]),
+  ]);
+}
+
+function libraryTeaser() {
+  let modules = libraryModules();
+  let chips = [];
+  for module in modules {
+    push(chips, h.tag("a", {href: "library.html#module-" + module.name, class: "chip"}, h.text(module.name)));
+  }
+  return h.tag("section", {class: "teaser"}, [
+    sectionLabel("standard library"),
+    h.tag("h2", {class: "section-title"}, h.text("the standard library is plain .goon source.")),
+    h.tag("p", {class: "section-body"}, h.text(
+      str(len(modules)) + " modules, every one of them a file you can read, copy and change."
+    )),
+    h.tag("div", {class: "chips"}, chips),
+  ]);
+}
+
+function manifesto() {
+  return h.tag("section", {class: "manifesto"}, [
+    h.tag("p", {class: "manifesto-big"}, [
+      h.text("we ship "),
+      h.raw("<em>one binary</em>"),
+      h.text(" and a folder of "),
+      h.raw("<em>.goon</em>"),
+      h.text(" files."),
+    ]),
+    h.tag("p", {class: "manifesto-small"}, h.text(
+      "that is the whole stack. gooning is supposed to feel light."
+    )),
+  ]);
+}
+
+function indexPage() {
+  return page(
+    "GOON — a language for gooners",
+    "GOON is a tiny dynamic language written by gooners. A coding session in GOON is called gooning.",
+    "home",
+    [hero(), definitions(), features(), codeSection(), libraryTeaser(), manifesto()]
+  );
+}
+
+// ---------------------------------- About -----------------------------------
+
+function aboutPage() {
+  let body = [
+    h.tag("section", {class: "page-hero"}, [
+      h.tag("p", {class: "eyebrow"}, h.text("the lore")),
+      h.tag("h1", {class: "page-title"}, h.text("what is a gooner?")),
+      h.tag("p", {class: "lede"}, h.text(
+        "A gooner is a person who writes GOON."
+      )),
+    ]),
+    h.tag("section", {class: "prose"}, [
+      h.tag("h2", nil, h.text("and gooning?")),
+      h.tag("p", nil, h.text(
+        "Gooning is just coding in GOON."
+      )),
+      h.tag("h2", nil, h.text("the bootstrap")),
+      h.tag("p", nil, h.text(
+        "GOON bootstraps in stages: a native Rust interpreter, then an interpreter " +
+        "written in GOON that runs under it, then the same interpreter running " +
+        "itself. The last stage is a full native compiler."
+      )),
+      h.tag("div", {class: "stages"}, [
+        stage("01", "native", "done", "Rust tree-walking interpreter."),
+        stage("02", "self-host", "done", "interpreter written in GOON."),
+        stage("03", "self-running", "active", "the GOON interpreter runs itself."),
+        stage("04", "compiler", "planned", "native code generation and full bootstrap."),
+      ]),
+      h.tag("h2", nil, h.text("faq")),
+      faq("is GOON fast?", "Fast enough to run itself, which is the only benchmark we care about."),
+      faq("is GOON production ready?", "It is production ready in the same way a skateboard is transportation."),
+      faq("why the name?", "Because typing GOON is fun and gooning feel good."),
+    ]),
+  ];
+  return page("about — GOON", "What is a gooner? What is gooning? The lore of the GOON language.", "about", body);
+}
+
+// The status is carried by the color of the card border and the number:
+// green when done, amber while in progress, red when planned.
+function stage(number, title, status, body) {
+  return h.tag("article", {class: "stage stage-" + status}, [
+    h.tag("span", {class: "stage-number"}, h.text(number)),
+    h.tag("h3", nil, h.text(title)),
+    h.tag("p", nil, h.text(body)),
+  ]);
+}
+
+function statusList(items) {
+  let rows = [];
+  for item in items {
+    push(rows, h.tag("li", {class: "status-item stage-" + item.status},
+      h.text(item.label)));
+  }
+  return h.tag("ul", {class: "status-list"}, rows);
+}
+
+function faq(question, answer) {
+  return h.tag("details", {class: "faq"}, [
+    h.tag("summary", nil, h.text(question)),
+    h.tag("p", nil, h.text(answer)),
+  ]);
+}
+
+// --------------------------------- Library ----------------------------------
+
+function moduleCard(module) {
+  return h.tag("article", {class: "module"}, [
+    h.tag("h3", {class: "module-name"}, h.tag("a", {href: "#module-" + module.name}, h.text(module.name))),
+    h.tag("p", {class: "module-body"}, h.text(module.body)),
+    h.tag("p", {class: "module-count"}, h.text(str(len(module.exports)) + " exports")),
+  ]);
+}
+
+function moduleReference(module) {
+  let api = [];
+  for symbol in module.exports {
+    push(api, h.tag("code", nil, h.text(symbol)));
+  }
+  return h.tag("article", {class: "module-ref", id: "module-" + module.name}, [
+    h.tag("div", {class: "module-ref-head"}, [
+      h.tag("h3", nil, h.tag("code", nil, h.text(module.name))),
+      h.tag("span", {class: "module-count"}, h.text(str(len(module.exports)) + " exports")),
+    ]),
+    h.tag("p", {class: "module-body"}, h.text(module.body)),
+    h.tag("p", {class: "api"}, api),
+  ]);
+}
+
+function moduleFiles(libDir) {
+  let files = [];
+  for entry in readDir(libDir) {
+    let name = entry.name;
+    if (entry.isFile and paths.extension(name) == ".goon" and name != "selftest.goon" and name[0] != "_") {
+      push(files, name);
+    }
+  }
+  return sort(files);
+}
+
+function libraryDir() {
+  return paths.joinPath([paths.dirname(scriptPath()), "..", "lib"]);
+}
+
+// Every public module in lib/: {name, path}. The home teaser and the library
+// page both use this, so they always list the same modules.
+function libraryModules() {
+  let directory = libraryDir();
+  let modules = [];
+  for file in moduleFiles(directory) {
+    push(modules, {name: paths.stem(file), path: paths.joinPath([directory, file])});
+  }
+  return modules;
+}
+
+// Every module as a compact linked card, generated from lib/*.goon so the
+// docs can never miss one.
+function moduleIndex() {
+  let descriptions = libraryDescriptions();
+  let cards = [];
+  for entry in libraryModules() {
+    let body = "Utilities for .goon programs.";
+    if (has(descriptions, entry.name)) {
+      body = descriptions[entry.name];
+    }
+    push(cards, h.tag("a", {class: "module-index-item", href: "library.html#module-" + entry.name}, [
+      h.tag("span", {class: "module-index-name"}, h.text(entry.name)),
+      h.tag("span", {class: "module-index-body"}, h.text(body)),
+    ]));
+  }
+  return h.tag("div", {class: "module-index"}, cards);
+}
+
+function moduleExports(path) {
+  let source = readFile(path);
+  let lines = split(source, "\n");
+  let symbols = [];
+  for line in lines {
+    if (len(line) > 0 and (line[0] == " " or line[0] == "\t")) {
+      continue; // only top-level declarations are exported
+    }
+    let text = trim(line);
+    if (startsWith(text, "function ")) {
+      let rest = trim(slice(text, 9, len(text)));
+      let open = indexOf(rest, "(");
+      if (open > 0) {
+        let name = trim(slice(rest, 0, open));
+        if (len(name) > 0 and name[0] != "_") {
+          let close = indexOf(rest, ")");
+          let symbol = name;
+          if (close > open) {
+            symbol = name + slice(rest, open, close + 1);
+          }
+          push(symbols, symbol);
+        }
+      }
+    } else if (startsWith(text, "let ") or startsWith(text, "const ")) {
+      let offset = 4;
+      if (startsWith(text, "const ")) {
+        offset = 6;
+      }
+      let rest = trim(slice(text, offset, len(text)));
+      let equals = indexOf(rest, "=");
+      if (equals > 0) {
+        let name = trim(slice(rest, 0, equals));
+        let value = trim(slice(rest, equals + 1, len(rest)));
+        if (len(name) > 0 and name[0] != "_" and not startsWith(value, "import(")) {
+          push(symbols, name);
+        }
+      }
+    }
+  }
+  return symbols;
+}
+
+function libraryDescriptions() {
+  return {
+    collections: "map, filter, reduce, chunk, zip, groupBy, sort, sortWith and the rest of the list toolkit.",
+    strings: "padding, casing, truncation, escaping, counting and word helpers.",
+    math: "gcd, primes, statistics, interpolation, distances and rounding.",
+    maps: "merge, pick, omit, invert, deep access and ordered map helpers.",
+    sets: "union, intersection, difference, subsets and set membership.",
+    paths: "join, dirname, basename, extension, normalize and path splitting.",
+    base64: "base64 and hexadecimal encoding and decoding.",
+    csv: "quoted CSV parsing and writing.",
+    random: "integers, floats, booleans, hex and alphanumeric strings, shuffle (and in place), choice, sample, weighted choice and sampling, uuid4, uuid7 and nanoid.",
+    datetime: "UTC date parts, formatting, leap years, month lengths and durations.",
+    cli: "argument parsing, flags, options, positionals and usage text.",
+    colors: "hex/RGB conversion, mixing, lightening, darkening and luminance.",
+    url: "percent encoding, query strings, URL parsing and joining.",
+    semver: "parse, compare, format, bump and sort versions.",
+    text: "wrap, indent, dedent, slugify, levenshtein, similarity, centering and pluralize.",
+    table: "plain-text and markdown tables.",
+    ansi: "terminal colors, background colors, styles and escape stripping.",
+    validation: "emails, URLs, identifiers, numbers, lengths and required fields.",
+    svg: "vector documents, shapes, groups, gradients, paths and points.",
+    ascii: "bars, sparklines, progress meters, rules and boxes.",
+    geometry: "points, vectors, rectangles, circles and polygons.",
+    image: "pixels, shapes, gradients and PPM export with no Win32 dependency.",
+    html: "escaped HTML generation, tags, attributes, documents and lists.",
+    css: "build rules, media queries, keyframes and variables; parse and minify CSS with !important, @font-face and @import.",
+    js: "browser-side DOM helpers: events, text, HTML, console and fetch.",
+    web: "templates, URL helpers, static site generation and asset bundling.",
+    server: "HTTP apps: routing, middleware, static files, CORS and a blocking listen loop.",
+    router: "path matching (/users/:id), URL params, query strings and a method-aware router.",
+    cookie: "parse, read, set, clear and HMAC-sign cookie values.",
+    session: "cookie-backed sessions with an in-memory store, as server middleware.",
+    websocket: "RFC 6455 client and server upgrade: connect, accept, send, onMessage, listen, close.",
+    multipart: "multipart/form-data parsing for file uploads, with safe file saving.",
+    bigint: "arbitrary precision integers in base 10^7: add, sub, mul, divmod, pow and gcd.",
+    decimal: "fixed-point {units, scale} decimals for money with exact arithmetic and rounding.",
+    rational: "reduced {num, den} fractions: add, sub, mul, divide and decimal conversion.",
+    arena: "a cooperative byte budget: first-fit allocation, free-list reuse, stats and reset.",
+    memory: "process memory usage, human-readable sizes and an arena limit.",
+    scheduler: "timers and cron jobs: every, at, cron, cancel, matches and a run loop.",
+    android: "scaffold a complete Android Studio WebView project.",
+    testing: "a tiny test runner with assertions and a summary.",
+    aes: "AES-128/192/256 single blocks and CBC mode with PKCS#7 padding.",
+    crypto: "random keys, XOR helpers and classical ciphers for puzzles.",
+    hash: "SHA-256, HMAC, CRC32, Adler-32, FNV-1a and djb2 digests.",
+    fs: "read, write, append, exists, list, stat, mkdir, remove, copy, move, readLines and tempPath.",
+    process: "env, args, cwd, exit, stdin, stdout, stderr, pid and platform.",
+    http: "get, post, request, download, upload and configurable clients.",
+    buffer: "byte lists with integer reads and writes, slicing, UTF-8 text and base64.",
+    toml: "parse and write TOML: tables, arrays of tables, dotted keys and inline tables.",
+    yaml: "parse and write YAML: block mappings and sequences, flow collections and scalars.",
+    xml: "parse, build and pretty-print XML elements, attributes, text and entities.",
+    datetime: "UTC parts, formatting, ISO parsing, calendar arithmetic, durations and fixed-offset zones.",
+    async: "promises, timers and a cooperative task loop for single-threaded concurrency.",
+    i18n: "message catalogs with interpolation and plurals, plus locale number and date formats.",
+    unicode: "code points, grapheme clusters, normalization (NFC/NFD) and emoji-aware lengths.",
+    dotenv: "parse .env files with typed values and ${VAR} expansion.",
+    queue: "a FIFO queue: create, push, pop, peek, size, isEmpty and toList.",
+    stack: "a LIFO stack: create, push, pop, peek, size, isEmpty and toList.",
+    graph: "directed and undirected graphs: edges, neighbours, DFS, BFS, topological sort and shortest paths.",
+    trie: "a prefix tree: insert, has, prefixes and prefix completion.",
+    algo: "sorting, searching, graph algorithms and combinatorics in pure GOON.",
+    bits: "32-bit bitwise operations built from arithmetic: and, or, xor, shifts, popcount and binary text.",
+    debug: "inspect, trace, dump, timers, profiling and benchmarking.",
+    lru: "a least-recently-used cache: create, get, set, size, evict and keys.",
+    compression: "gzip and gunzip with a pure-GOON DEFLATE codec, plus raw deflate/inflate and CRC-32.",
+    zip: "build and extract ZIP archives in memory, with stored or deflated entries.",
+    png: "encode and decode PNG images: RGB/RGBA output, 8-bit grayscale, palette and alpha input.",
+    pdf: "simple PDF documents with text, lines, rectangles and embedded images.",
+    audio: "WAV encode and decode for PCM audio with normalized samples.",
+    ml: "regression, classification, clustering, preprocessing and metrics.",
+    nn: "dense layers, activations, backpropagation and mini-batch training.",
+    rl: "bandits, Q-learning, SARSA, replay, DQN and a grid world.",
+    json: "parse and serialize JSON, with a safe variant and deep clone.",
+    log: "a leveled logger with timestamp and JSON-lines options.",
+    format: "printf-style text, number, currency, byte and padding formatting.",
+    regex: "regular expressions in GOON: test, match, replace, split and escape.",
+    heap: "a binary heap / priority queue.",
+    linkedList: "a singly linked list with push, unshift, remove and iteration.",
+    tree: "a general tree: insert, walk, depth, leaves and remove.",
+    markdown: "parse and render Markdown: headings, inline, lists, quotes, code and tables.",
+    db: "a single-table SQL engine with JSON persistence.",
+    email: "email addresses, MIME messages and SMTP delivery.",
+    jpeg: "baseline JPEG encoding and decoding, pure GOON.",
+    shell: "shell execution: exec, spawn, pipes and permission checks.",
+    worker: "cooperative workers and background tasks on the async loop.",
+  };
+}
+
+function libraryPage() {
+  let descriptions = libraryDescriptions();
+  let modules = [];
+  for entry in libraryModules() {
+    let body = "Utilities for .goon programs.";
+    if (has(descriptions, entry.name)) {
+      body = descriptions[entry.name];
+    }
+    push(modules, {name: entry.name, body: body, exports: moduleExports(entry.path)});
+  }
+  let cards = [];
+  let reference = [];
+  for module in modules {
+    push(cards, moduleCard(module));
+    push(reference, moduleReference(module));
+  }
+  let body = [
+    h.tag("section", {class: "page-hero"}, [
+      h.tag("p", {class: "eyebrow"}, h.text("standard library")),
+      h.tag("h1", {class: "page-title"}, h.text("everything here is .goon")),
+      h.tag("p", {class: "lede"}, h.text(
+        str(len(modules)) + " modules, every export listed below."
+      )),
+    ]),
+    h.tag("section", {class: "library-grid"}, cards),
+    h.tag("section", {class: "prose"}, [
+      h.tag("h2", nil, h.text("using a module")),
+      h.tag("pre", {class: "code-block"}, h.raw(
+        "<code><span class=\"tok-key\">let</span> web = <span class=\"tok-fn\">import</span>(<span class=\"tok-str\">\"web\"</span>);\n" +
+        "<span class=\"tok-key\">let</span> page = web.<span class=\"tok-fn\">page</span>(<span class=\"tok-str\">\"hello\"</span>, <span class=\"tok-str\">\"&lt;h1&gt;hi&lt;/h1&gt;\"</span>);\n" +
+        "web.<span class=\"tok-fn\">writeSite</span>(<span class=\"tok-str\">\"dist\"</span>, [{path: <span class=\"tok-str\">\"index.html\"</span>, content: page}]);</code>"
+      )),
+      h.tag("p", nil, h.text(
+        "Modules are cached, namespaced, and searched next to the script, in the " +
+        "current directory, and in lib/. Names starting with _ stay private. " +
+        "Importing needs the fs.read permission."
+      )),
+      h.tag("h2", nil, h.text("complete reference")),
+      h.tag("p", nil, h.text(
+        "Generated from lib/*.goon at build time, so this list follows the source. " +
+        "Signatures show the declared parameters; optional arguments are the ones the module treats as optional."
+      )),
+    ]),
+    h.tag("section", {class: "library-reference"}, [
+      h.tag("section", {class: "module-reference"}, reference),
+    ]),
+  ];
+  return page("library — GOON", "The complete GOON standard library reference, generated from lib/*.goon.", "library", body);
+}
+
+// ---------------------------------- Docs ------------------------------------
+
+function inlineText(text) {
+  let parts = split(text, "`");
+  let nodes = [];
+  for i in range(0, len(parts)) {
+    if (len(parts[i]) == 0) {
+      continue;
+    }
+    if (i % 2 == 1) {
+      push(nodes, h.tag("code", nil, h.text(parts[i])));
+    } else {
+      push(nodes, h.text(parts[i]));
+    }
+  }
+  return nodes;
+}
+
+function para(text) {
+  return h.tag("p", nil, inlineText(text));
+}
+
+function subhead(text) {
+  return h.tag("h3", nil, h.text(text));
+}
+
+function note(title, text) {
+  return h.tag("p", {class: "doc-note"}, [
+    h.tag("strong", nil, h.text(title)),
+    h.text(" "),
+    h.text(text),
+  ]);
+}
+
+function codeBlock(code) {
+  return h.tag("pre", {class: "code-block"}, h.raw("<code>" + h.escape(code) + "</code>"));
+}
+
+function bullets(items) {
+  let nodes = [];
+  for item in items {
+    push(nodes, h.tag("li", nil, inlineText(item)));
+  }
+  return h.tag("ul", nil, nodes);
+}
+
+function dataTable(headers, rows) {
+  let head = [];
+  for header in headers {
+    push(head, h.tag("th", nil, h.text(header)));
+  }
+  let body = [];
+  for row in rows {
+    let cells = [];
+    for cell in row {
+      push(cells, h.tag("td", nil, inlineText(cell)));
+    }
+    push(body, h.tag("tr", nil, cells));
+  }
+  return h.tag("table", {class: "data-table"}, [
+    h.tag("thead", nil, h.tag("tr", nil, head)),
+    h.tag("tbody", nil, body),
+  ]);
+}
+
+function docSection(id, title, content) {
+  return h.tag("section", {class: "doc-section", id: id}, [
+    h.tag("h2", nil, h.text(title)),
+    content,
+  ]);
+}
+
+function toc(items) {
+  let links = [];
+  for item in items {
+    push(links, h.tag("a", {href: "#" + item.id}, h.text(item.label)));
+  }
+  return h.tag("aside", {class: "doc-toc"}, [
+    h.tag("p", {class: "toc-title"}, h.text("on this page")),
+    links,
+  ]);
+}
+
+function docsPage() {
+  let body = [
+    h.tag("section", {class: "page-hero"}, [
+      h.tag("p", {class: "eyebrow"}, h.text("documentation")),
+      h.tag("h1", {class: "page-title"}, h.text("the complete manual")),
+      h.tag("p", {class: "lede"}, h.text(
+        "The whole language, runtime and toolchain: values, syntax, collections, " +
+        "modules, permissions, builtins, graphics, the Win32 interface, packaging, " +
+        "installation, updates and self-hosting."
+      )),
+    ]),
+    h.tag("div", {class: "doc-layout"}, [
+      toc([
+        {id: "quick-start", label: "quick start"},
+        {id: "syntax", label: "syntax"},
+        {id: "values", label: "values"},
+        {id: "variables", label: "variables"},
+        {id: "operators", label: "operators"},
+        {id: "truthiness", label: "truthiness"},
+        {id: "control-flow", label: "control flow"},
+        {id: "functions", label: "functions"},
+        {id: "lists", label: "lists"},
+        {id: "maps", label: "maps"},
+        {id: "errors", label: "errors"},
+        {id: "modules", label: "modules"},
+        {id: "permissions", label: "permissions"},
+        {id: "builtins", label: "builtins"},
+        {id: "graphics", label: "graphics"},
+        {id: "interface", label: "win32 interface"},
+        {id: "ml", label: "machine learning"},
+        {id: "cli", label: "command line"},
+        {id: "packaging", label: "packaging"},
+        {id: "installer", label: "installer and updates"},
+        {id: "selfhost", label: "self-hosting"},
+        {id: "layout", label: "project layout"},
+        {id: "limits", label: "limits and roadmap"},
+      ]),
+      h.tag("article", {class: "doc-body"}, [
+        docSection("quick-start", "quick start", [
+          para("GOON is a single Rust binary with no external crates. Build it with Rust 1.70 or newer, or install the prebuilt Windows package from the downloads page."),
+          h.tag("p", nil, [
+            h.text("The language core and command line are portable. The interface toolkit, the installer and the "),
+            h.tag("code", nil, h.text(".goon")),
+            h.text(" file association are Windows-specific. "),
+            h.tag("a", {href: "download.html"}, h.text("Download GOON")),
+            h.text(" or read the "),
+            h.tag("a", {href: "library.html"}, h.text("standard library reference")),
+            h.text("."),
+          ]),
+          codeBlock("cargo build --release\n./target/release/goon examples/hello.goon\n\n./target/release/goon        # interactive REPL\ncargo test                    # language, CLI, installer and self-host tests"),
+          para("A first program is just statements. `print` writes a line, `write` writes without a newline, and `input` reads one line from standard input."),
+          codeBlock("let name = input(\"your name: \");\nif (name == nil) {\n  name = \"gooner\";\n}\nprint(\"hello, \" + name + \"!\");"),
+        ]),
+        docSection("syntax", "syntax", [
+          para("A program is a sequence of statements. Blocks use braces, and semicolons at the end of a statement are optional. Expressions include literals, names, calls, indexing, member access, list and map literals, and anonymous functions."),
+          codeBlock("let greeting = \"hello\";\nprint(greeting)\n\nif (greeting == \"hello\") {\n  print(\"welcome to a gooning session\")\n}\n\nlet add = function(a, b) { return a + b; };"),
+          para("Three comment forms are accepted: `#` and `//` run to the end of the line, while `/* ... */` spans lines."),
+          codeBlock("# hash comment\n// slash comment\n/* block\n   comment */"),
+          para("Identifiers are case-sensitive. Keywords and builtin names use English. There is no semicolon insertion after braces, so a statement such as `let f = function() { ... }` can omit its final semicolon."),
+        ]),
+        docSection("values", "values", [
+          para("GOON is dynamically typed. There are seven kinds of values:"),
+          dataTable(["Type", "Examples", "Notes"], [
+            ["nil", "`nil`, `null`", "absence of a value; the only value besides false that is falsy"],
+            ["boolean", "`true`, `false`", "result of comparisons and logic"],
+            ["number", "`42`, `3.14`, `-1`, `1_000_000`, `2.5e3`", "IEEE-754 double precision"],
+            ["string", "`\"hello\"`, `'world'`", "Unicode text; single or double quotes"],
+            ["list", "`[1, 2, 3]`, `[]`", "mutable, ordered, shared by reference"],
+            ["map", "`{name: \"Ada\", age: 36}`", "mutable, ordered, string keys"],
+            ["function", "`function(x) { return x; }`", "first-class value with lexical scope"],
+          ]),
+          para("Strings support the escapes `\\n`, `\\t`, `\\r`, `\\0`, `\\b`, `\\f`, `\\\\`, `\\\"`, `\\'` and `\\uXXXX`, including surrogate pairs. `type(value)` returns the type name and `str(value)` returns a readable representation."),
+          codeBlock("print(type(42));          // number\nprint(type([1, 2]));      // list\nprint(str({ok: true}));   // {ok: true}\nprint(\"tab\\there\");"),
+        ]),
+        docSection("variables", "variables", [
+          para("`let` declares a mutable binding and `const` declares an immutable one. Reassigning a const is an error, as is assigning to a name that was never declared."),
+          codeBlock("let count = 0;\nconst LIMIT = 6;\ncount += 1;\nprint(count, LIMIT);\n\n// Assignment operators\ncount = 10;\ncount += 2;\ncount -= 3;\ncount *= 2;\ncount /= 3;"),
+          para("Blocks create nested scopes. A closure captures the environment where it was created, so variables remain alive after the outer function returns."),
+          codeBlock("function makeCounter(start) {\n  let value = start;\n  return function() {\n    value += 1;\n    return value;\n  };\n}\n\nlet next = makeCounter(0);\nprint(next(), next(), next());"),
+        ]),
+        docSection("operators", "operators", [
+          dataTable(["Operators", "Meaning"], [
+            ["`+ - * / %`", "arithmetic; `+` adds numbers or concatenates when either side is a string"],
+            ["`== != < <= > >=`", "equality and ordering; comparisons work on numbers or strings"],
+            ["`and`, `&&`", "short-circuiting logical and; returns one of its operands"],
+            ["`or`, `||`", "short-circuiting logical or; returns one of its operands"],
+            ["`not`, `!`", "logical negation"],
+            ["`-x`, `+x`", "unary minus and plus"],
+            ["`= += -= *= /=`", "assignment"],
+            ["`()`, `[]`, `.`", "grouping, indexing and member access"],
+          ]),
+          codeBlock("print(2 + 3 * 4);        // 14\nprint(\"goon\" + \"ing\");    // gooning\nprint(10 % 3);           // 1\nprint(1 < 2 and not false);\nprint(nil or \"fallback\"); // fallback\n\nlet values = [10, 20, 30];\nprint(values[-1]);       // 30\nprint(values[0]);        // 10"),
+          para("Equality is structural for lists and maps: two collections are equal when their contents are equal. Functions compare by identity. Division by zero is a runtime error; use `try` if zero is possible."),
+        ]),
+        docSection("truthiness", "truthiness", [
+          para("Only `false` and `nil` are falsy. Every other value is truthy, including `0`, `\"\"`, `[]` and `{}`."),
+          codeBlock("if (0) { print(\"zero is truthy\"); }\nif (\"\") { print(\"empty string is truthy\"); }\nif (nil) { print(\"never runs\"); }\n\n// and/or return an operand, so they can supply defaults.\nlet port = getEnv(\"PORT\") or 8080;\nprint(port);"),
+          para("Because `if` is a statement rather than an expression, assign inside a branch or use a small helper function when a value is needed."),
+        ]),
+        docSection("control-flow", "control flow", [
+          para("The language has `if`/`else if`/`else`, `while`, the C-style `for (init; condition; step)`, and `for ... in` over lists, strings and map keys. `break` and `continue` work in both loop forms."),
+          codeBlock("if (score >= 90) {\n  print(\"A\");\n} else if (score >= 80) {\n  print(\"B\");\n} else {\n  print(\"keep going\");\n}\n\nwhile (running) {\n  step();\n}\n\nfor (let i = 0; i < 10; i += 1) {\n  if (i == 3) { continue; }\n  if (i == 8) { break; }\n  print(i);\n}\n\nfor item in [1, 2, 3] {\n  print(item);\n}"),
+          para("Iterating a map yields its keys in insertion order. Use `for key in keys(person)` for clarity, then index the map. There is no `switch` or pattern matching yet; a chain of conditions or a map of functions is the idiomatic alternative."),
+          codeBlock("let person = {name: \"Ada\", age: 36};\nfor key in person {\n  print(key, person[key]);\n}\n\nlet actions = {\n  add: function(a, b) { return a + b; },\n  mul: function(a, b) { return a * b; },\n};\nprint(actions[\"add\"](2, 3));"),
+        ]),
+        docSection("functions", "functions", [
+          para("Functions are values. They can be stored in variables, put in lists or maps, passed as arguments and returned from other functions. `function`, `fn` and `func` all declare functions. Anonymous functions use `function(args) { ... }`."),
+          codeBlock("function add(a, b) {\n  return a + b;\n}\n\nfn square(x) { return x * x; }\nfunc cube(x) { return x * x * x; }\n\nlet double = function(x) { return x * 2; };\nprint(add(2, 3), square(4), cube(2), double(5));"),
+          para("Arity is strict: a user function must receive exactly the number of arguments it declares. A function without an explicit `return` produces `nil`. Function declarations are hoisted inside their block, so they can be called before their textual definition."),
+          codeBlock("print(greet(\"Ada\"));   // hoisted\n\nfunction greet(name) {\n  return \"hello, \" + name;\n}\n\nfunction compose(f, g) {\n  return function(x) { return f(g(x)); };\n}\n\nlet shout = compose(upper, function(s) { return s + \"!\"; });\nprint(shout(\"goon\"));"),
+          para("A function that needs to expose several operations can return a map. This is also how the standard library modules are shaped."),
+          codeBlock("function makeCounter(start) {\n  let count = start;\n  return {\n    increment: function() { count += 1; return count; },\n    current: function() { return count; },\n  };\n}\n\nlet counter = makeCounter(10);\nprint(counter.increment(), counter.current());"),
+        ]),
+        docSection("lists", "lists", [
+          para("Lists are ordered, mutable and shared by reference. Indexing starts at 0; negative indices count from the end. Writing at `len(list)` appends. Reading a missing index is a runtime error."),
+          codeBlock("let numbers = [3, 1, 2];\nprint(numbers[0]);          // 3\nprint(numbers[-1]);         // 2\nnumbers[0] = 30;\nnumbers[len(numbers)] = 4;  // append\npush(numbers, 5);\nprint(pop(numbers));        // removes and returns 5\nprint(sort(numbers));       // sorted copy\nprint(numbers);             // original order is unchanged"),
+          para("Useful builtins: `len`, `push`/`append`, `pop`, `insert`, `slice`, `reverse`, `join`, `contains`/`includes`, `indexOf`/`find`, `sort` and `range`. `sort` returns a copy and accepts a comparator returning a negative, zero or positive number."),
+          codeBlock("let people = [\n  {name: \"Ada\", age: 36},\n  {name: \"Linus\", age: 25},\n];\n\nfunction byAge(a, b) { return a.age - b.age; }\nprint(sort(people, byAge)[0].name);\nprint(join([\"a\", \"b\", \"c\"], \"-\"));\nprint(slice([0, 1, 2, 3, 4], 1, 4));"),
+        ]),
+        docSection("maps", "maps", [
+          para("Maps are mutable and keep insertion order. Keys are strings. Dot access and index access are equivalent; reading a missing key returns `nil`, and assigning a new key appends it."),
+          codeBlock("let person = {name: \"Ada\", age: 36};\nprint(person.name);         // dot access\nprint(person[\"age\"]);       // index access\nperson.city = \"London\";\ndelete(person, \"age\");\n\nprint(keys(person));        // insertion order\nprint(values(person));\nprint(has(person, \"city\")); // true\nprint(person.missing);      // nil"),
+          para("`keys`, `values`, `has`, `delete`, `merge`, `entries`, `fromEntries`, `pick`, `omit`, `getOr` and `deepGet` make maps practical for configuration and records. JSON objects parse to maps and arrays parse to lists."),
+          codeBlock("let config = jsonParse(\"{\\\"port\\\":8080,\\\"debug\\\":true}\");\nprint(config.port);\nprint(jsonStringify(config, true));\n\nlet c = import(\"maps\");\nprint(c.getOr(config, \"host\", \"localhost\"));"),
+        ]),
+        docSection("errors", "errors", [
+          para("`error(...)` raises a runtime error and `assert(condition, message)` raises one when the condition is falsy. Uncaught errors stop the program with a location, a source excerpt, a caret, and often a hint or a call stack."),
+          codeBlock("error(\"something went wrong\");\nassert(answer == 42, \"unexpected answer\");"),
+          codeBlock("Runtime error in program.goon (line 2, column 7)\n  print(mesage);\n        ^\n  undefined variable 'mesage'\n  hint: did you mean 'message'?"),
+          para("Use `try(function() { ... })` to turn a runtime failure into a value. The result has `ok` plus either `value` or `error`."),
+          codeBlock("let result = try(function() { return 1 / 0; });\nif (result.ok) {\n  print(\"value:\", result.value);\n} else {\n  print(\"caught:\", result.error);\n}\n\nfunction parseNumber(text) {\n  let r = try(function() { return num(text); });\n  if (r.ok) { return r.value; }\n  return nil;\n}\nprint(parseNumber(\"42\"), parseNumber(\"oops\"));"),
+          note("engine note", "try catches runtime errors, not syntax errors. A program that does not parse is rejected before it runs, including with goon check."),
+        ]),
+        docSection("modules", "modules", [
+          para("`import(name)` (alias `require`) loads a plain `.goon` file and returns a map of its public definitions. Names starting with `_` stay private. A module runs once and is cached, so its state is shared by later imports."),
+          codeBlock("let c = import(\"collections\");\nlet s = import(\"strings\");\n\nprint(c.map([1, 2, 3], function(n) { return n * 2; }));\nprint(s.padLeft(\"7\", 3, \"0\"));\n\n// Explicit paths work too.\nlet local = import(\"lib/csv.goon\");"),
+          para("Modules are searched next to the running script, in the current directory, and in `lib/`. Importing needs the `fs.read` permission. A module can import another module; the cache prevents duplicate execution but cycles are not a supported feature."),
+          para("Filesystem work has its own module: `fs` wraps the native file builtins with `read`, `write`, `append`, `exists`, `list`, `stat`, `mkdir`, `remove`, `copy`, `move`, `readLines` and `tempPath`. Reading needs `fs.read`, writing needs `fs.write`."),
+          para("`process` exposes the runtime around the program: `env` (one variable, or all with `env(nil)`), `args`, `cwd`, `exit`, the `stdin`, `stdout` and `stderr` streams, `pid` and `platform`."),
+          para("For network clients there is `http`: `get`, `post`, `request`, `download`, `upload`, plus `withHeaders` and `withTimeout` to build a configured client. It speaks HTTP/1.1 only (the `js` module is browser-side JavaScript, not a server client)."),
+          para("For network servers there is `server`, built on the `httpListen`, `httpAccept`, `httpRespond` and `httpClose` builtins: `create()` returns an app with `get`, `post`, `route`, `use`, `static`, `cors`, `json`, `html`, `status` and `listen`. `router` does the path matching separately: `params` (`/users/:id`), `query`, and method-aware routers from `new()`."),
+          para("Cookies and sessions sit on top: `cookie` parses and serializes Cookie headers and signs values (`set`, `get`, `clear`, `sign`, `verify`), and `session` adds an in-memory session store as server middleware (`session.middleware(secret)`, then `session.get`, `session.set`, `session.clear`)."),
+          para("`websocket` speaks RFC 6455 over plain `ws://`: `connect` opens a client, `accept(request)` upgrades a request inside a server handler, and every socket has `send`, `onMessage`, `listen` and `close`. There is no TLS, so `wss://` is rejected."),
+          para("`multipart` parses `multipart/form-data` uploads: `parse(request)` returns `{boundary, parts, fields, files}`, `field`/`file` pick one entry, and `save(part, directory)` writes a file part under a sanitized name. File parts keep their exact bytes in `data`; `writeFile` accepts a byte list for binary output."),
+          para("Money should not use floats. `bigint` does arbitrary precision integers (base 10^7 limbs), `decimal` is fixed-point `{units, scale}` with exact add/sub/mul and rounded division, and `rational` keeps reduced `{num, den}` fractions. `decimal.format(total, 2)` prints 64.92 for three items at 19.99 with 8.25% tax, with no rounding drift."),
+          para("For memory there is `memoryUsage()` (the `memory` module wraps it with `usage` and `format`) and `arena`, a cooperative byte budget: `create(capacity)`, `alloc`/`tryAlloc`, `free`, `reset` and `stats` ({capacity, used, remaining, peak, blocks}). The interpreter heap is garbage collected and has no cap; the arena limits what the program tracks itself."),
+          para("`scheduler` puts jobs on the `async` task loop: `every(ms, fn)`, `at(delayOrIsoDate, fn)`, five-field `cron(expression, fn)` in UTC, `cancel(job)` and `run()` to drive them. `pending()` and `jobs()` inspect the queue, and `matches(expression, timestamp)` checks a cron expression against a time."),
+          para("Binary payloads are byte lists handled by `buffer`: `fromArray`, `toArray`, `readU8`/`U16`/`U32`, `writeU8`/`U16`/`U32` (little-endian, with `...BE` variants), `slice`, `concat`, `toString`, `fromString`, `toBase64` and `fromBase64`."),
+          para("Configuration files come in more than JSON: `toml` provides `parseToml` and `toToml`, and `yaml` provides `parseYaml` and `toYaml`, both with file-level maps and lists."),
+          para("`xml` covers XML documents: `parseXml` returns {tag, attributes, children} nodes, and `toXml`, `toXmlDocument` and `toXmlPretty` build them back (the `html` and `svg` modules handle HTML and SVG instead)."),
+          para("Time handling lives in `datetime`: `parse`/`fromIso`/`toIso`, `now`, `fromParts`/`dateParts`, `addDays`, `addMonths`, `diff`, `startOf` and fixed-offset `timezone` helpers (no daylight saving, since there is no time-zone database)."),
+          para("Cooperative concurrency lives in `async`: promises with `then`, `catch`, `all`, `race` and `await`, plus `setTimeout`, `setInterval`, `delay` and a `run` task loop. It is single-threaded - there are no OS threads, just queued callbacks driven by the loop."),
+          para("For user-facing text there is `i18n`: `translator(locale, messages)` looks up keys with `{placeholder}` interpolation and plural forms (`pluralCategory`), and `formatNumber`/`formatDate` render numbers and dates with locale separators and ordering."),
+          para("`unicode` handles text as Unicode: `codePoints`/`fromCodePoints`, `graphemes` and `length` (emoji-aware, so a family or a flag counts once), and canonical `normalize` with NFC or NFD."),
+          para("`dotenv` reads .env files: `parse(text)` and `load(path)` return typed values (booleans, numbers, null, strings) and `expand(values)` resolves `${VAR}` references from the map and then the process environment."),
+          para("`queue` is a FIFO with `create`, `push`, `pop`, `peek`, `size`, `isEmpty` and `toList`; pops are cheap thanks to a head index. `stack` is the LIFO counterpart with the same methods (its `toList` returns the top first)."),
+          para("`graph` builds directed or undirected graphs with `addEdge`/`addWeightedEdge` and runs `neighbors`, `dfs`, `bfs`, `topoSort`, `hasCycle` and Dijkstra-based `shortestPath`."),
+          para("`trie` is a prefix tree with `insert`, `has`, `prefixes` (the stored prefixes of a word) and `complete` (every stored word sharing a prefix)."),
+          para("`algo` collects classic algorithms: quick/merge/heap sort, binary search, KMP, BFS/DFS, Dijkstra, A*, connected components, permutations, combinations and cartesian products. `bits` adds 32-bit operations built from arithmetic (`bitAnd`, `bitOr`, `bitXor`, `bitNot`, shifts, `popcount`, `toBinary`/`fromBinary`) since the language has no bitwise operators."),
+          para("`debug` helps inspect a running script: `inspect`, `dump` and `trace` show values, `timer` records laps, and `profile`/`benchmark` measure code (clock() is millisecond-based)."),
+          para("`lru` is a least-recently-used cache: `create(capacity)`, `get`, `set`, `size`, `evict` and `keys` (ordered from least to most recent)."),
+          para("`compression` packs and unpacks gzip streams in pure GOON (`gzip`, `gunzip`, plus `deflateRaw`, `inflateRaw` and `crc32`), and `zip` builds or extracts ZIP archives from [{path, content}] entries. Both accept strings or byte lists; `readBytes` reads binary files and `writeFile` writes byte lists back."),
+          para("`png` encodes image-module pictures as PNG and decodes 8-bit PNGs (all filter types, palette and alpha); `pdf` builds simple PDF documents with text, lines, rectangles and embedded images. There is no JPEG codec yet - a baseline JPEG encoder/decoder is a much larger piece of work."),
+          para("`audio` reads and writes WAV files: `encodeWav` writes 16-bit PCM and `decodeWav` handles 8/16/24/32-bit PCM, with `create`, `frames` and `duration` helpers for normalized samples."),
+          subhead("every module"),
+          para("Every module in lib/, generated from the source at build time. Each card links to its full export list on the library page."),
+          moduleIndex(),
+          para("Everything not starting with `_` is exported, including functions, constants and imported helper bindings. Keep implementation details private with a leading underscore."),
+        ]),
+        docSection("permissions", "permissions", [
+          para("Every program runs at a privilege ring and carries named permissions. Dangerous builtins check them before running, so a program can drop its own authority before executing untrusted work."),
+          dataTable(["Ring", "Name", "Default permissions"], [
+            ["0", "kernel", "everything, including `admin`"],
+            ["1", "system", "everything except `admin` (default)"],
+            ["2", "user", "`fs.read`, `fs.write`, `process`, `net`, `env`, `clock`, `exit`"],
+            ["3", "sandbox", "`clock`, `exit`"],
+          ]),
+          para("Permissions are `admin`, `fs.read`, `fs.write`, `process`, `net`, `env`, `ui`, `gfx`, `clock` and `exit`. `admin` is required to climb to a more privileged ring or to grant new permissions. Revoking permissions and dropping to the sandbox never require admin."),
+          codeBlock("print(ring());            // 1\nprint(isAdmin());         // false\nprint(perm(\"fs.read\"));   // true\n\nlet config = readFile(\"config.txt\");\nsandbox();                // drop to ring 3\n\nlet blocked = try(function() { return readFile(\"secrets.txt\"); });\nif (not blocked.ok) {\n  print(blocked.error);\n}"),
+          dataTable(["Builtin", "Description"], [
+            ["`perm()`", "map with `ring`, `level`, `admin` and `permissions`"],
+            ["`perm(name)`", "true when every permission in `name` is granted"],
+            ["`permissions()`", "list of granted permission names"],
+            ["`ring()`", "current ring number"],
+            ["`setRing(n)`", "change ring and apply its defaults; climbing needs admin"],
+            ["`grant(name)` / `grantPerm(name)`", "grant permissions; needs admin"],
+            ["`revoke(name)` / `revokePerm(name)`", "revoke permissions; always allowed"],
+            ["`sandbox()` / `dropPrivileges()`", "drop to ring 3"],
+            ["`isAdmin()`", "true when `admin` is granted"],
+            ["`requirePerm(name)` / `needPerm(name)`", "raise unless the permissions are granted"],
+          ]),
+          para("Permission names accept aliases such as `file`, `read`, `write`, `exec`, `http`, `gui`, `canvas` and `time`, lists separated by commas, spaces, `|` or `+`, and `all` or `*` for everything. The command line is the only place that can hand out admin without already having it."),
+          codeBlock("goon --sandbox untrusted.goon\ngoon --ring 2 --deny net script.goon\ngoon --admin --allow all tool.goon"),
+          para("The REPL exposes the same state through `:perm`, `:ring`, `:admin`, `:sandbox`, `:grant` and `:revoke`."),
+        ]),
+        docSection("builtins", "builtins", [
+          para("Builtins are native functions available everywhere. Many have aliases; both spellings are listed."),
+          dataTable(["Group", "Functions"], [
+            ["Output and input", "`print`/`println`, `write`, `writeErr`/`eprint`, `eprintln`, `input`/`readLine`, `exit`"],
+            ["Collections", "`len`/`size`/`length`, `push`/`append`, `pop`, `insert`, `keys`, `values`, `has`, `delete`, `contains`/`includes`, `sort`, `reverse`, `join`, `indexOf`/`find`, `slice`"],
+            ["Conversion", "`type`/`typeof`, `str`/`string`, `num`/`number`, `int`/`trunc`, `ord`/`charCode`, `chr`/`fromCharCode`, `jsonParse`, `jsonStringify`"],
+            ["Strings", "`split`, `replace`, `upper`/`uppercase`, `lower`/`lowercase`, `trim`, `startsWith`, `endsWith`"],
+            ["Math", "`range`, `abs`, `min`, `max`, `round`, `floor`, `ceil`, `sqrt`, `pow`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `log`, `log2`, `log10`, `exp`, `clamp`, `hypot`, `sign`, `isNaN`, `isFinite`, `random`"],
+            ["System and files", "`clock`/`time`, `sleep`, `args`, `exePath`/`executablePath`, `scriptPath`/`sourcePath`, `pid`, `platform`, `cwd`, `chdir`/`cd`, `readFile`, `readBytes`, `writeFile`, `copyFile`/`cp`, `fileExists`, `readDir`, `mkdir`, `mkdirAll`, `removeFile`/`rm`, `removeDir`/`rmdir`, `rename`/`moveFile`, `getEnv`, `envVars`"],
+            ["Process and network", "`exec`/`runCommand`, `httpRequest`/`fetch`, `httpListen`, `httpAccept`, `httpRespond`, `httpClose`, `httpUpgrade`, `wsConnect`, `wsSend`, `wsReceive`, `wsClose`, `memoryUsage`"],
+            ["Graphics", "`gfxCreate`/`canvas`, `gfxWidth`, `gfxHeight`, `gfxClear`, `gfxSet`, `gfxGet`, `gfxLine`, `gfxRect`, `gfxFillRect`, `gfxCircle`, `gfxFillCircle`, `gfxSave`"],
+            ["Modules", "`import`/`require`"],
+            ["Permissions", "`perm`/`permission`, `permissions`, `ring`, `setRing`, `grant`/`grantPerm`, `revoke`/`revokePerm`, `sandbox`/`dropPrivileges`, `isAdmin`, `requirePerm`/`needPerm`"],
+            ["Diagnostics", "`error`, `assert`, `try`"],
+          ]),
+          para("The GUI and UI drawing builtins are listed in the interface section below. Constants: `PI`, `E`, `TAU`, `INFINITY`, `NAN`, and `RING_KERNEL` (0), `RING_SYSTEM` (1), `RING_USER` (2), `RING_SANDBOX` (3)."),
+          subhead("ranges, sorting and random"),
+          para("`range` accepts one to three arguments: `range(stop)`, `range(start, stop)` and `range(start, stop, step)`. `min` and `max` accept several numbers or a single list. `random()` returns a float in [0, 1); the `random` library adds integers, choices, sampling and UUIDs."),
+          codeBlock("print(range(3));           // [0, 1, 2]\nprint(range(2, 6));        // [2, 3, 4, 5]\nprint(range(10, 0, -2));   // [10, 8, 6, 4, 2]\nprint(min([4, 2, 9]));\nprint(sort([\"b\", \"a\", \"c\"]));"),
+          subhead("processes and HTTP"),
+          para("`exec(command, [args...])` runs a process and returns `{ok, status, stdout, stderr}`. `httpRequest(url)` or `httpRequest({url, method, headers, body, timeout})` performs an HTTP/1.1 request and returns `{ok, status, body, headers}`. HTTPS is not built in; use `exec(\"curl\", ...)` for HTTPS. JSON maps to GOON maps and lists."),
+          codeBlock("let build = exec(\"cargo\", [\"build\", \"--release\"]);\nprint(build.ok, build.status, build.stdout);\n\nlet response = httpRequest(\"http://example.com/\");\nif (response.ok) {\n  print(response.status, len(response.body));\n}"),
+          para("Serving HTTP is split between the native framing builtins and the `server` library. `httpListen({host, port})` binds a socket, `httpAccept(listener)` blocks for one request and returns `{method, path, queryString, headers, body, ...}`, `httpRespond(request, response)` writes `{status, headers, body}`, and `httpClose(listener)` releases the socket. The `server` module wraps that loop with routing, middleware, static files and CORS."),
+          codeBlock("let server = import(\"server\");\n\nlet app = server.create();\napp.use(server.cors());\napp.get(\"/hello/:name\", function(request) {\n  return server.json({hello: request.params.name});\n});\napp.listen(8080);"),
+        ]),
+        docSection("graphics", "graphics", [
+          para("The `gfx*` builtins provide a software 2D canvas with no Win32 dependency. Create a canvas, draw pixels and shapes, then save it as BMP or PPM."),
+          dataTable(["Builtin", "Description"], [
+            ["`gfxCreate(width, height, color?)` / `canvas(...)`", "create a canvas; color is `[r,g,b]`, `[r,g,b,a]`, `#RRGGBB` or a number"],
+            ["`gfxWidth`, `gfxHeight`", "canvas dimensions"],
+            ["`gfxClear`, `gfxSet`, `gfxGet`", "clear, set one pixel, read one pixel"],
+            ["`gfxLine`, `gfxRect`, `gfxFillRect`", "lines and rectangles"],
+            ["`gfxCircle`, `gfxFillCircle`", "circles"],
+            ["`gfxSave`", "write `.bmp` or `.ppm`"],
+          ]),
+          codeBlock("let pic = gfxCreate(320, 200, \"#10140c\");\ngfxFillCircle(pic, 160, 100, 70, \"#c8f04a\");\ngfxLine(pic, 0, 0, 319, 199, \"#efe9d8\");\ngfxSave(pic, \"out.bmp\");\nprint(gfxWidth(pic), gfxHeight(pic));"),
+          para("For richer images without a window, use the `image` library: it offers pixel access, fills, rectangles, lines, circles and gradients, and exports PPM. The `svg`, `ascii`, `geometry` and `image` libraries are also pure GOON and do not need Windows."),
+        ]),
+        docSection("interface", "win32 interface", [
+          para("The interface toolkit talks directly to Win32 through FFI and has no external Rust crates. It is Windows-only. Widgets are native handles positioned in pixels."),
+          dataTable(["Area", "Builtins"], [
+            ["Windows", "`uiWindow`, `uiWindowStyled`/`uiWindowEx`, `uiTheme`, `uiRun`, `uiClose`, `uiMinimize`, `uiMaximize`, `uiRestore`, `uiContentSize`, `uiScreenSize`, `uiDpi`"],
+            ["Widgets", "`uiLabel`, `uiInput`, `uiText`/`uiLog`, `uiCheckbox`, `uiButton`, `uiPanel`, `uiCanvas`, `uiProgress`"],
+            ["State and layout", "`uiSetText`, `uiGetText`, `uiSetChecked`, `uiChecked`, `uiSetProgress`, `uiSetEnabled`, `uiSetFocus`, `uiSetFont`, `uiClick`, `uiMove`, `uiSetVisible`, `uiSetCursor`, `uiInvalidate`"],
+            ["Timers", "`uiSetTimer`, `uiStopTimer`"],
+            ["Dialogs and system", "`uiMessage`, `uiError`, `uiAsk`, `uiChooseFolder`, `uiChooseFile`, `uiSaveFile`, `uiOpenUrl`, `uiSetClipboard`, `uiGetClipboard`"],
+            ["Styling", "`uiStyle` with background, foreground, accent, border, radius, borderWidth, variant, align and cursor"],
+          ]),
+          codeBlock("let app = uiWindowStyled(\"Dashboard\", 720, 520, {\n  dark: true,\n  frameless: true,\n  titlebar: true,\n  titlebarHeight: 40,\n  background: \"#0F1115\",\n  surface: \"#171A21\",\n  foreground: \"#F3F4F6\",\n  muted: \"#9CA3AF\",\n  accent: \"#5B8CFF\",\n  accentText: \"#07101F\",\n  border: \"#2A2F3A\",\n  rounded: true,\n  shadow: true,\n  center: true,\n  minWidth: 480,\n  minHeight: 320\n});\n\nlet title = uiLabel(app, \"Dashboard\", 24, 20, 400, 32);\nuiSetFont(title, \"Segoe UI\", 16, true, false);\n\nlet run = uiButton(app, \"Run\", 24, 270, 120, 36);\nuiStyle(run, {variant: \"primary\", radius: 8});\n\nuiRun(app, function(event) {\n  if (event.type == \"click\" and event.control == run) {\n    uiMessage(\"GOON\", \"running\");\n  }\n  return true;\n});"),
+          para("Window options include dark, background, surface, foreground, muted, accent, accentText, border, frameless, titlebar, titlebarHeight, resizable, rounded, shadow, center, minWidth, minHeight, font and fontSize. Colors are `#RRGGBB` strings, `[r,g,b]` lists or `0xRRGGBB` numbers."),
+          subhead("events and timers"),
+          para("`uiRun(window, handler)` runs the message loop. The handler receives a map with `type`, `control`, `x`, `y`, `width`, `height`, `key`, `delta`, `shift`, `ctrl` and `alt`. Return `true` to keep running and `false` after `uiClose` to stop."),
+          dataTable(["Event type", "When it fires"], [
+            ["`click`, `doubleclick`", "a button or control is clicked"],
+            ["`mousedown`, `mouseup`, `mousemove`, `mouseleave`", "pointer activity on a control"],
+            ["`wheel`", "mouse wheel; `delta` carries the amount"],
+            ["`key`", "keyboard input; `key` is the key name"],
+            ["`paint`", "a canvas needs repainting; `width` and `height` are current"],
+            ["`resize`", "the window or canvas changed size"],
+            ["`timer`", "a timer set with `uiSetTimer` fired; its id is in `key`"],
+          ]),
+          codeBlock("let tick = uiSetTimer(app, 60);\nuiRun(app, function(event) {\n  if (event.type == \"timer\" and event.key == tick) {\n    uiInvalidate(canvas);\n  }\n  if (event.type == \"paint\" and event.control == canvas) {\n    uiDrawGradient(canvas, 0, 0, event.width, event.height, \"#141A2E\", \"#0B0D10\", true);\n  }\n  return true;\n});"),
+          subhead("canvas drawing"),
+          para("Create a `uiCanvas` and draw during its `paint` event. Drawing helpers: `uiDrawClear`, `uiFillRect`, `uiDrawRect`, `uiFillRoundRect`, `uiDrawRoundRect`, `uiDrawLine`, `uiDrawCircle`, `uiFillCircle`, `uiDrawEllipse`, `uiFillEllipse`, `uiDrawGradient`, `uiDrawText` and `uiDrawImage` (BMP files). `uiDrawText` accepts font, size, bold, italic, align, valign, width, height and wrap; it returns `{width, height}`. `uiTextSize` measures without drawing."),
+          codeBlock("let canvas = uiCanvas(app, 18, 18, 484, 264);\n\nuiRun(app, function(event) {\n  if (event.type == \"paint\" and event.control == canvas) {\n    uiFillRoundRect(canvas, 24, 24, 220, 96, 14, \"#1E2638\");\n    uiDrawRoundRect(canvas, 24, 24, 220, 96, 14, \"#5B8CFF\", 2);\n    uiDrawText(canvas, \"GOON canvas\", 44, 50, \"#F3F4F6\", {size: 16, bold: true});\n    uiFillCircle(canvas, 390, 92, 42, \"#5B8CFF\");\n  }\n  return true;\n});"),
+          note("platform", "The interface toolkit is system-DPI aware, caches colors and fonts, and uses only BMP for uiDrawImage. The language core and the gfx canvas remain portable."),
+        ]),
+        docSection("ml", "machine learning", [
+          para("Three pure-GOON modules cover classic machine learning, neural networks and reinforcement learning. Like everything in `lib/`, they are readable source: import them, copy a function, or change a hyperparameter mid-gooning. They run on the native engine and the self-hosted interpreter, with no native extensions and no GPU."),
+          dataTable(["Module", "What it provides"], [
+            ["`ml`", "linear and logistic regression, k-NN classification and regression, k-means, Gaussian naive Bayes, standardization, one-hot encoding, train/test split, regression and classification metrics"],
+            ["`nn`", "dense layers, relu/leakyRelu/sigmoid/tanh/softmax activations, MSE/BCE/cross-entropy losses, backpropagation, mini-batch SGD"],
+            ["`rl`", "epsilon-greedy and UCB bandits, Q-learning, SARSA, experience replay, online deep Q-learning (DQN) and a grid-world environment"],
+          ]),
+          subhead("classic machine learning"),
+          para("`ml` models return maps with their learned parameters plus `predict` (and `classify` for logistic regression) functions. `trainTestSplit` shuffles deterministically with a `seed`, and `standardizeColumns` returns the per-column means and deviations so new rows can be transformed the same way."),
+          codeBlock("let ml = import(\"ml\");\n\nlet scaled = ml.standardizeColumns(X);\nlet split = ml.trainTestSplit(scaled.data, y, {testRatio: 0.2, seed: 7});\nlet model = ml.logisticRegression(split.xTrain, split.yTrain);\n\nlet predicted = [];\nfor row in split.xTest {\n  push(predicted, model.classify(row));\n}\nprint(ml.classificationReport(split.yTest, predicted).accuracy);"),
+          subhead("neural networks"),
+          para("Build a network from dense layers, then train it with `fit`. For a single output use `\"sigmoid\"` with the `\"bce\"` loss; for several classes use `\"softmax\"` with `\"crossEntropy\"`. `denseSeeded` makes the initial weights reproducible, and `summary` and `parameters` describe the model."),
+          codeBlock("let nn = import(\"nn\");\n\nlet net = nn.network([\n  nn.dense(2, 8, \"relu\"),\n  nn.dense(8, 1, \"sigmoid\"),\n]);\nlet losses = nn.fit(net, X, Y, {epochs: 500, learningRate: 0.3, loss: \"bce\"});\nprint(losses[len(losses) - 1], nn.accuracy(net, X, Y));\nprint(nn.predict(net, [0.5, 0.2]));"),
+          subhead("reinforcement learning"),
+          para("Tabular agents expose `act`, `observe`, `q`, `bestAction` and `setEpsilon`. `train` drives any environment with `reset`, `step`, `stateCount`, `actionCount` and `maxSteps`; `gridWorld` is a ready-made one with walls, pits and a goal. `runBandit` simulates a multi-armed bandit, and `dqn` composes `nn` with a replay buffer for deep reinforcement learning."),
+          codeBlock("let rl = import(\"rl\");\n\nlet env = rl.gridWorld(5, 5, {start: [0, 0], goal: [4, 4]});\nlet agent = rl.qLearning(env.stateCount, env.actionCount, {seed: 7});\nlet stats = rl.train(env, agent, 300);\nprint(stats.bestEpisodeLength);\n\nagent.setEpsilon(0);\nprint(env.render(env.reset()));\n\nlet scores = rl.runBandit([0.2, 0.5, 0.9], 0.1, 1000, 3);\nprint(scores.counts);"),
+          note("cpu only", "These modules are small teaching and prototyping implementations: matrices are lists of lists and training is plain gradient descent. They are fine for toy datasets and algorithms, not for large-scale deep learning. lib/_module_selftest.goon exercises the fs, ml, nn and rl modules."),
+        ]),
+        docSection("cli", "command line", [
+          dataTable(["Command", "What it does"], [
+            ["`goon`", "start the interactive REPL"],
+            ["`goon <file>`", "run a program"],
+            ["`goon run [options] <file>`", "run a program explicitly"],
+            ["`goon check <file>`", "parse without running"],
+            ["`goon tokens <file>`", "print the token stream"],
+            ["`goon ast <file>`", "print the syntax tree"],
+            ["`goon wrap <file> [options]`", "package a program as .exe, .iso or .zip"],
+            ["`goon update --check`", "ask GitHub for the latest version"],
+            ["`goon update <source>`", "update goon.exe and its .goon assets"],
+            ["`goon version`, `goon help`", "print the version or this help"],
+          ]),
+          para("Options are read before the file name: `--ring <0-3>`, `--admin` (ring 0), `--sandbox` (ring 3), `--allow <permissions>`, `--deny <permissions>`, and `--` to stop parsing options. Anything after the file name is passed to the program and returned by `args()`."),
+          codeBlock("goon --sandbox untrusted.goon\ngoon run --ring 2 --deny net app.goon alpha beta\ngoon --allow fs.read,fs.write tool.goon"),
+          para("The REPL keeps definitions between lines, accepts multi-line blocks, and supports `:help`, `:reset`, `:perm`, `:ring [0-3]`, `:admin`, `:sandbox`, `:grant <perm>`, `:revoke <perm>` and `:quit`."),
+        ]),
+        docSection("packaging", "packaging", [
+          para("`goon wrap` turns a program into a standalone artifact that runs without a GOON installation. The default `.exe` is the GOON runtime with the program embedded at the end; the runtime detects the payload and forwards every command-line argument to `args()`."),
+          codeBlock("goon wrap app.goon                          # app.exe next to the source\ngoon wrap app.goon -o dist/app.exe --ring 2 --deny net\ngoon wrap app.goon --format iso              # ISO 9660 data image\ngoon wrap app.goon --format zip              # ZIP archive\ngoon wrap app.goon --gui -o app.exe          # windowed, no console\ngoon wrap app.goon --console -o app.exe      # console subsystem (default)"),
+          dataTable(["Format", "Contents"], [
+            ["`exe`", "standalone executable (default)"],
+            ["`iso`", "ISO 9660 data image with the executable, source and readme"],
+            ["`zip`", "ZIP archive with the same contents"],
+          ]),
+          para("Packaging options `--ring`, `--allow` and `--deny` become the program's default permission policy. `--gui` switches the PE subsystem to Windows GUI so no console window opens, which is useful with the `ui*` builtins; `--console` keeps the console subsystem. The ISO is a data disc, not a bootable operating system."),
+          note("modules are not bundled", "Imported modules are not embedded in a wrapped executable. Ship the .goon files or a lib/ folder next to the artifact if the program uses import."),
+        ]),
+        docSection("installer", "installer and updates", [
+          para("`goon-setup.exe` is a self-contained bootstrapper that embeds the compiler, the examples, the standard library and the self-hosted sources. Run it without options for the graphical installer, which is itself written in GOON."),
+          codeBlock("goon-setup.exe                         # graphical installer\ngoon-setup.exe --all --silent          # PATH + Start Menu + Desktop\ngoon-setup.exe --machine --all         # all users, asks for UAC elevation\ngoon-setup.exe --dir C:\\Goon --path    # custom directory\ngoon-setup.exe --no-associate          # leave .goon files unassociated\ngoon-setup.exe --no-update-check       # skip the daily update check\ngoon-setup.exe --uninstall --silent    # uninstall"),
+          para("Default locations are `%LOCALAPPDATA%\\Goon`, the user PATH, the current user's Start Menu and Desktop for a user install; `--machine` uses `%ProgramFiles%\\Goon`, the system PATH and the common Start Menu. The installer can copy itself next to `goon.exe` as `install.goon`, so the GUI remains readable and rerunnable with `goon install.goon`."),
+          subhead("file association"),
+          para("The installer registers GOON as a handler for `.goon` files, so they appear in the Open with menu and open in `goon.exe` when double-clicked. It writes a `Goon.Script` ProgID with icon and shell command, an `Applications\\goon.exe` entry with `.goon` in `SupportedTypes`, and an `OpenWithProgids` entry on the extension. Per-user HKCU is the default; `--machine` writes HKLM. `--no-associate` skips it, and uninstalling removes only the registration that still points at the install being removed."),
+          subhead("daily update check"),
+          para("The installer copies `update.goon` next to `goon.exe` and registers the Windows scheduled task Goon Update Check. It runs once a day, asks the GitHub API for the latest release (falling back to tags, then Cargo.toml), and shows a notification when a newer version is available. State is stored in `%LOCALAPPDATA%\\Goon\\update-state.json`."),
+          codeBlock("goon update --check          # ask GitHub now\ngoon update --url <url>      # download goon-setup.exe from a URL (uses curl)\ngoon update.goon --quiet     # what the scheduled task runs\ngoon update.goon --json      # machine-readable result"),
+          para("Uninstalling removes the task and state file. Set `GOON_UPDATE_REPO=owner/repo` to point at a fork. The repository must be public for the anonymous check, or set `GOON_UPDATE_TOKEN` (or `GITHUB_TOKEN`) to a token that can read a private repository."),
+        ]),
+        docSection("selfhost", "self-hosting", [
+          para("`selfhost/goon.goon` is a complete interpreter written in GOON: lexer, parser, evaluator, environments and builtins. Run it with the native binary, passing the same arguments:"),
+          codeBlock("goon selfhost/goon.goon examples/fibonacci.goon\ngoon selfhost/goon.goon examples/collections.goon\ngoon selfhost/goon.goon my-program.goon alpha beta"),
+          para("The two engines pass the same language tour, examples, library self-test and update-checker test. The self-hosted interpreter forwards permission and UI builtins to the native runtime."),
+          para("Bootstrap stages:"),
+          statusList([
+            {status: "done", label: "native interpreter in Rust"},
+            {status: "done", label: "interpreter written in GOON"},
+            {status: "active", label: "self-hosted interpreter running itself"},
+            {status: "planned", label: "native compiler and full bootstrap"},
+          ]),
+        ]),
+        docSection("layout", "project layout", [
+          codeBlock("Cargo.toml\nsrc/\n  main.rs         CLI, REPL, error rendering, update command\n  lexer.rs        tokenizer\n  parser.rs       recursive-descent parser\n  ast.rs          syntax tree\n  token.rs        token kinds\n  span.rs         source locations\n  error.rs        shared error type\n  interpreter.rs  tree-walking evaluator\n  value.rs        runtime values and environments\n  builtins.rs     native functions and permissions checks\n  permissions.rs  rings and permission sets\n  ui.rs           Win32 interface toolkit\n  wrap.rs         standalone artifact packager\ntests/\n  cli.rs          end-to-end CLI and self-host tests\nexamples/         runnable programs\nselfhost/         goon.goon, the interpreter in GOON\nlib/              standard library and selftest.goon\ninstaller/        Rust bootstrap and GOON installer/updater\nwebsite/\n  build.goon      generates this site with the web library\n  dir/            generated HTML and CSS"),
+          para("The standard library is plain source. Open any file in `lib/`, copy a function into a program, or change a module and rerun your program. `goon lib/selftest.goon` runs the library test suite on both engines."),
+        ]),
+        docSection("limits", "limits and roadmap", [
+          bullets([
+            "The evaluator is a tree-walking interpreter, not a bytecode VM or native code generator.",
+            "There is no pattern matching, destructuring, switch statement or user-defined operator.",
+            "Modules are cached but there are no package manifests, namespaced re-exports or dependency resolution.",
+            "`goon wrap` does not bundle imported modules; ship them next to the artifact.",
+            "`httpRequest` speaks HTTP/1.1 only. HTTPS is not built in; use `exec(\"curl\", ...)` or an external service.",
+            "`server` speaks plain HTTP/1.1 with one request at a time: no TLS and no concurrency. The `web` library is still the static-site generator.",
+            "The Win32 interface toolkit is Windows-only. The core, CLI, graphics and pure GOON libraries are portable.",
+          ]),
+          para("Roadmap: self-hosted interpreter running itself, richer diagnostics and stack traces, namespaced modules and package manifests, pattern matching and destructuring, a bytecode compiler and VM, then a native backend and full compiler bootstrap."),
+          h.tag("p", nil, [
+            h.text("More runnable programs live in the "),
+            h.tag("a", {href: "examples.html"}, h.text("examples page")),
+            h.text(", and every standard library function is listed in the "),
+            h.tag("a", {href: "library.html"}, h.text("library reference")),
+            h.text("."),
+          ]),
+        ]),
+      ]),
+    ]),
+  ];
+  return page(
+    "docs - GOON",
+    "The complete GOON manual: language, builtins, modules, permissions, graphics, Win32 interface, CLI, packaging, installer, updates and self-hosting.",
+    "docs",
+    body
+  );
+}
+
+// --------------------------------- Examples ---------------------------------
+
+function exampleCard(title, file, description, code) {
+  return h.tag("article", {class: "example-card"}, [
+    h.tag("div", {class: "example-head"}, [
+      h.tag("h3", {class: "example-name"}, h.text(title)),
+      h.tag("span", {class: "example-file"}, h.text(file)),
+    ]),
+    h.tag("p", {class: "example-body"}, h.text(description)),
+    codeBlock(code),
+  ]);
+}
+
+function examplesPage() {
+  let cards = [
+    exampleCard(
+      "hello",
+      "examples/hello.goon",
+      "The first program every language deserves.",
+      "print(\"Hello, world!\");"
+    ),
+    exampleCard(
+      "fizzbuzz",
+      "examples/fizzbuzz.goon",
+      "Loops, conditions and the classic interview question.",
+      "function fizzbuzz(n) {\n  for (let i = 1; i <= n; i += 1) {\n    if (i % 15 == 0) {\n      print(\"FizzBuzz\");\n    } else if (i % 3 == 0) {\n      print(\"Fizz\");\n    } else if (i % 5 == 0) {\n      print(\"Buzz\");\n    } else {\n      print(i);\n    }\n  }\n}\n\nfizzbuzz(20);"
+    ),
+    exampleCard(
+      "fibonacci",
+      "examples/fibonacci.goon",
+      "Recursion and a compact range loop.",
+      "function fib(n) {\n  if (n < 2) {\n    return n;\n  }\n  return fib(n - 1) + fib(n - 2);\n}\n\nfor n in range(15) {\n  write(fib(n), \" \");\n}\nprint();"
+    ),
+    exampleCard(
+      "collections",
+      "examples/collections.goon",
+      "Lists, maps, sorting with a comparator, and manual map/filter.",
+      "let people = [\n  {name: \"Ada\", age: 36},\n  {name: \"Linus\", age: 25},\n];\n\nfunction byAgeDescending(a, b) {\n  return b.age - a.age;\n}\nlet oldestFirst = sort(people, byAgeDescending);\nprint(\"Oldest:\", oldestFirst[0].name);"
+    ),
+    exampleCard(
+      "closures",
+      "examples/closures.goon",
+      "Higher-order functions, counters kept in closures, and recursion.",
+      "function compose(f, g) {\n  return function(x) { return f(g(x)); };\n}\n\nfunction makeCounter(start) {\n  let count = start;\n  return {\n    increment: function() { count += 1; return count; },\n    current: function() { return count; },\n  };\n}\n\nlet a = makeCounter(0);\nprint(a.increment(), a.increment());"
+    ),
+    exampleCard(
+      "strings",
+      "examples/strings.goon",
+      "Text operations, character codes and a little math.",
+      "let sentence = \"GoOn is a small language.\";\nprint(\"length:\", len(sentence));\nprint(\"words:\", split(sentence, \" \"));\nprint(\"uppercase:\", upper(sentence));\nprint(\"without spaces:\", replace(sentence, \" \", \"_\"));"
+    ),
+    exampleCard(
+      "graphics",
+      "examples/graphics.goon",
+      "The software 2D canvas: shapes, colors and a BMP export.",
+      "let img = gfxCreate(320, 200, [135, 206, 235]); // sky\ngfxFillCircle(img, 260, 45, 22, [255, 220, 80]); // sun\ngfxFillRect(img, 0, 140, 320, 60, [70, 170, 70]);\ngfxLine(img, 0, 140, 319, 140, [40, 120, 40]);\ngfxSave(img, \"goon_graphics.bmp\");\nprint(\"saved\", gfxWidth(img), \"x\", gfxHeight(img));"
+    ),
+    exampleCard(
+      "robust",
+      "examples/robust.goon",
+      "Defensive programming with try, result maps and recovery.",
+      "function parseNumber(text) {\n  let result = try(function() { return num(text); });\n  if (result.ok) {\n    return result.value;\n  }\n  return nil;\n}\n\nfor text in [\"42\", \"oops\", \"7\"] {\n  print(text, \"->\", parseNumber(text));\n}"
+    ),
+    exampleCard(
+      "permissions",
+      "examples/permissions.goon",
+      "Rings, permissions and dropping privileges before untrusted work.",
+      "print(\"ring:\", ring(), \"admin:\", isAdmin());\n\nsandbox();\nprint(\"ring now:\", ring());\n\nlet blocked = try(function() { return readFile(\"README.md\"); });\nif (not blocked.ok) {\n  print(\"blocked:\", blocked.error);\n}"
+    ),
+    exampleCard(
+      "showcase",
+      "examples/showcase.goon",
+      "A tour of the language in one file.",
+      "let nums = [3, 1, 4, 1, 5, 9];\nlet total = 0;\nfor n in nums { total += n; }\nprint(\"nums:\", nums, \"sum:\", total);\n\nlet config = {app: \"goon-demo\", version: 1};\nwriteFile(\"_goon_demo.json\", jsonStringify(config, true));\nlet loaded = jsonParse(readFile(\"_goon_demo.json\"));\nprint(\"config:\", loaded.app, \"v\" + str(loaded.version));"
+    ),
+    exampleCard(
+      "mini_os",
+      "examples/mini_os.goon",
+      "A shell demo built on the filesystem and process builtins.",
+      "function prompt(cwdPath) {\n  return \"goon-os:\" + cwdPath + \"> \";\n}\n\nlet session = {commands: 0, lastStatus: 0};\n\nwhile (true) {\n  let line = input(prompt(cwd()));\n  if (line == nil) {\n    print();\n    break;\n  }\n}"
+    ),
+    exampleCard(
+      "ui_gallery",
+      "examples/ui_gallery.goon",
+      "The Win32 GUI: windows, widgets, events and a paint loop.",
+      "let app = uiWindowStyled(\"GOON Dashboard\", 920, 620, {\n  dark: true,\n  frameless: true,\n  titlebar: true,\n  background: \"#0C0F14\",\n  accent: \"#5B8CFF\",\n  center: true\n});\n\nlet title = uiLabel(app, \"GOON Dashboard\", 26, 20, 420, 32);\nuiSetFont(title, \"Segoe UI\", 16, true, false);\n\nlet sidebar = uiPanel(app, \"\", 18, 88, 228, 508);\nuiStyle(sidebar, {background: \"#111620\", border: \"#222A36\", radius: 14});"
+    ),
+    exampleCard(
+      "ui_dashboard",
+      "examples/ui_dashboard.goon",
+      "A reactive dashboard: one state map and subscriber-driven widgets.",
+      "let app = uiWindowStyled(\"GOON Lab\", 900, 620, {\n  dark: true,\n  frameless: true,\n  titlebar: true,\n  background: \"#0B0C09\",\n  accent: \"#C8F04A\",\n  rounded: true,\n  center: true\n});\n\n// State lives in one map; widgets are updated by subscribers.\n// Run with: goon examples/ui_dashboard.goon --selftest\n\nuiRun(app, function(event) {\n  return true;\n});"
+    ),
+  ];
+  let body = [
+    h.tag("section", {class: "page-hero"}, [
+      h.tag("p", {class: "eyebrow"}, h.text("examples")),
+      h.tag("h1", {class: "page-title"}, h.text("steal these programs")),
+      h.tag("p", {class: "lede"}, h.text(
+        "Every example ships with GOON in examples/. Run one with " +
+        "goon examples/hello.goon, or open it and start gooning."
+      )),
+    ]),
+    h.tag("section", {class: "examples-grid"}, cards),
+    h.tag("section", {class: "prose"}, [
+      h.tag("h2", nil, h.text("run them all")),
+      codeBlock("goon examples/fizzbuzz.goon\ngoon selfhost/goon.goon examples/collections.goon\ngoon lib/selftest.goon"),
+      para("The self-hosted interpreter runs the same examples as the native engine. The integration tests check both."),
+    ]),
+  ];
+  return page("examples - GOON", "Runnable GOON example programs.", "examples", body);
+}
+
+// --------------------------------- Download ---------------------------------
+
+function downloadCard(title, tagline, description, code) {
+  return h.tag("article", {class: "download-card"}, [
+    h.tag("p", {class: "download-tag"}, h.text(tagline)),
+    h.tag("h3", {class: "download-title"}, h.text(title)),
+    h.tag("p", {class: "download-body"}, h.text(description)),
+    codeBlock(code),
+  ]);
+}
+
+// --------------------------- GitHub releases -------------------------------
+
+const RELEASES_REPO = "HYPE115/goon";
+
+function releasesRepo() {
+  let override = getEnv("GOON_UPDATE_REPO");
+  if (override != nil and trim(override) != "") {
+    return trim(override);
+  }
+  return RELEASES_REPO;
+}
+
+function releasesApiUrl() {
+  return "https://api.github.com/repos/" + releasesRepo() + "/releases?per_page=10";
+}
+
+function releasesPageUrl() {
+  return "https://github.com/" + releasesRepo() + "/releases";
+}
+
+// curl is the HTTPS path: the builtin HTTP client is plain http only.
+function fetchText(url) {
+  let token = getEnv("GOON_UPDATE_TOKEN");
+  if (token == nil or token == "") {
+    token = getEnv("GITHUB_TOKEN");
+  }
+  let curlArgs = [
+    "-fsSL", "--max-time", "20",
+    "-H", "User-Agent: goon-website",
+    "-H", "Accept: application/vnd.github+json"
+  ];
+  if (token != nil and trim(token) != "") {
+    push(curlArgs, "-H");
+    push(curlArgs, "Authorization: Bearer " + trim(token));
+  }
+  push(curlArgs, url);
+  let result = exec("curl", curlArgs);
+  if (result.ok and len(trim(result.stdout)) > 0) {
+    return result.stdout;
+  }
+  return nil;
+}
+
+function _field(entry, name, fallback) {
+  if (entry != nil and has(entry, name) and entry[name] != nil) {
+    return entry[name];
+  }
+  return fallback;
+}
+
+// Reads the GitHub release feed: {ok, releases, error}. Each release is
+// {tag, name, state, published, url, assets} where state is "latest",
+// "release" or "prerelease" (the newest stable tag is the latest).
+function githubReleases() {
+  let text = fetchText(releasesApiUrl());
+  if (text == nil) {
+    return {ok: false, releases: [], error: "could not reach GitHub"};
+  }
+  let trimmed = trim(text);
+  if (not startsWith(trimmed, "[")) {
+    return {ok: false, releases: [], error: "unexpected GitHub response"};
+  }
+  let data = jsonParse(trimmed);
+  if (type(data) != "list") {
+    return {ok: false, releases: [], error: "unexpected GitHub response"};
+  }
+  let latestTag = "";
+  for entry in data {
+    if (entry.draft or entry.prerelease) {
+      continue;
+    }
+    latestTag = str(_field(entry, "tag_name", ""));
+    break;
+  }
+  let releases = [];
+  for entry in data {
+    if (entry.draft) {
+      continue;
+    }
+    let assets = [];
+    if (has(entry, "assets")) {
+      for asset in entry.assets {
+        push(assets, {
+          name: str(_field(asset, "name", "asset")),
+          size: num(_field(asset, "size", 0)),
+          downloads: num(_field(asset, "download_count", 0)),
+          url: str(_field(asset, "browser_download_url", ""))
+        });
+      }
+    }
+    let tag = str(_field(entry, "tag_name", ""));
+    let state = "release";
+    if (entry.prerelease) {
+      state = "prerelease";
+    } else if (tag == latestTag) {
+      state = "latest";
+    }
+    push(releases, {
+      tag: tag,
+      name: str(_field(entry, "name", tag)),
+      state: state,
+      published: slice(str(_field(entry, "published_at", "")), 0, 10),
+      url: str(_field(entry, "html_url", releasesPageUrl())),
+      assets: assets
+    });
+  }
+  return {ok: true, releases: releases, error: ""};
+}
+
+// --------------------------------- Download ---------------------------------
+
+function releaseBadge(state) {
+  return h.tag("span", {class: "release-badge"}, h.text(state));
+}
+
+function releaseAssets(release) {
+  let nodes = [];
+  if (len(release.assets) == 0) {
+    push(nodes, h.tag("p", {class: "release-empty"}, h.text("no binaries attached to this release")));
+    return nodes;
+  }
+  for asset in release.assets {
+    push(nodes, h.tag("a", {class: "release-asset", href: asset.url}, [
+      h.tag("span", {class: "release-asset-name"}, h.text(asset.name)),
+      h.tag("span", {class: "release-asset-size"}, h.text(
+        memory.format(asset.size) + " · " + str(asset.downloads) + " downloads"
+      )),
+    ]));
+  }
+  return nodes;
+}
+
+function releaseCard(release) {
+  return h.tag("article", {class: "release release-" + release.state}, [
+    h.tag("div", {class: "release-head"}, [
+      h.tag("span", {class: "release-tag"}, h.text(release.tag)),
+      releaseBadge(release.state),
+      h.tag("span", {class: "release-date"}, h.text(release.published)),
+    ]),
+    h.tag("p", {class: "release-name"}, h.text(release.name)),
+    h.tag("div", {class: "release-assets"}, releaseAssets(release)),
+    h.tag("a", {class: "release-link", href: release.url}, h.text("release notes on github →")),
+  ]);
+}
+
+function downloadPage() {
+  let feed = githubReleases();
+  let releaseNodes = [];
+  if (feed.ok and len(feed.releases) > 0) {
+    let shown = 0;
+    for release in feed.releases {
+      if (shown >= 5) {
+        break;
+      }
+      push(releaseNodes, releaseCard(release));
+      shown += 1;
+    }
+  } else {
+    push(releaseNodes, h.tag("p", {class: "release-empty"}, h.text(
+      "The GitHub release feed could not be reached (" + feed.error + ")."
+    )));
+  }
+  let body = [
+    h.tag("section", {class: "page-hero"}, [
+      h.tag("div", {class: "download-head"}, [
+        h.voidTag("img", {src: "icon.png", alt: "GOON logo", class: "page-logo"}),
+        h.tag("div", nil, [
+          h.tag("p", {class: "eyebrow"}, h.text("download")),
+          h.tag("h1", {class: "page-title"}, h.text("start gooning now")),
+        ]),
+      ]),
+      h.tag("p", {class: "lede"}, h.text(
+        "One binary, one folder of .goon files, zero dependencies. " +
+        "Install GOON on Windows, or build the runtime from source."
+      )),
+    ]),
+    h.tag("section", {class: "prose"}, [
+      h.tag("h2", nil, h.text("releases")),
+      h.tag("p", nil, h.text(
+        "Fetched from github.com/" + releasesRepo() + " when this site was built. " +
+        "The newest stable tag is latest, other stable tags are releases, and pre-releases are amber."
+      )),
+      h.tag("div", {class: "releases"}, releaseNodes),
+      h.tag("p", nil, h.tag("a", {class: "release-link", href: releasesPageUrl()},
+        h.text("all releases on github →"))),
+    ]),
+    h.tag("section", {class: "download-grid"}, [
+      downloadCard(
+        "windows installer",
+        "recommended",
+        "goon-setup.exe is a self-contained bootstrapper with the compiler, the examples, the library and the self-hosted sources. It opens a graphical installer written in GOON.",
+        "goon-setup.exe\n\ngoon-setup.exe --all --silent\ngoon-setup.exe --dir C:\\Goon --path"
+      ),
+      downloadCard(
+        "build from source",
+        "rust 1.70+",
+        "The runtime is dependency-free Rust. Build it in release mode and put the binary on your PATH.",
+        "cargo build --release\n.\\target\\release\\goon.exe version"
+      ),
+      downloadCard(
+        "package your program",
+        "standalone",
+        "goon wrap embeds your program into the runtime so it runs anywhere without an installation. It can also produce an ISO data image or a ZIP archive.",
+        "goon wrap app.goon\ngoon wrap app.goon --format iso\ngoon wrap app.goon --gui -o app.exe"
+      ),
+      downloadCard(
+        "run without installing",
+        "portable",
+        "Check a file, inspect its tokens or syntax tree, or start the REPL straight from the build folder.",
+        "goon check app.goon\ngoon tokens app.goon\ngoon ast app.goon\ngoon"
+      ),
+    ]),
+    h.tag("section", {class: "prose"}, [
+      h.tag("h2", nil, h.text("requirements")),
+      h.tag("ul", nil, [
+        h.tag("li", nil, h.text("Windows 10 or newer (the GUI toolkit is Win32).")),
+        h.tag("li", nil, h.text("Rust 1.70+ and a C toolchain to build from source.")),
+        h.tag("li", nil, h.text("No package manager, no node_modules, no config file.")),
+      ]),
+      h.tag("h2", nil, h.text("where things go")),
+      h.tag("ul", nil, [
+        h.tag("li", nil, h.text("User install: %LOCALAPPDATA%\\Goon, user PATH, Start Menu and Desktop shortcuts.")),
+        h.tag("li", nil, h.text("Machine install: %ProgramFiles%\\Goon, system PATH; needs UAC elevation.")),
+        h.tag("li", nil, h.text("Examples, selfhost/ and lib/ are copied next to goon.exe.")),
+      ]),
+    ]),
+  ];
+  return page("download - GOON", "Install GOON on Windows or build it from source.", "download", body);
+}
+
+// ---------------------------------- Styles ----------------------------------
+
+function styles() {
+  let lines = [
+    "/* GOON website — generated by GOON */",
+    ":root {",
+    "  --ink: #0b0c09;",
+    "  --ink-2: #12140f;",
+    "  --paper: #f2efe2;",
+    "  --lime: #c9f24d;",
+    "  --rust: #ff5a36;",
+    "  --amber: #f2b544;",
+    "  --red: #ff5a5a;",
+    "  --muted: #8e9182;",
+    "  --line: #2a2c23;",
+    "  --display: 'Syne', sans-serif;",
+    "  --mono: 'IBM Plex Mono', ui-monospace, monospace;",
+    "}",
+    "* { box-sizing: border-box; }",
+    "html { scroll-behavior: smooth; overflow-x: hidden; }",
+    "body {",
+    "  margin: 0;",
+    "  background: var(--ink);",
+    "  color: var(--paper);",
+    "  font-family: var(--mono);",
+    "  font-size: 16px;",
+    "  line-height: 1.6;",
+    "  overflow-x: hidden;",
+    "}",
+    "::selection { background: var(--lime); color: var(--ink); }",
+    "a { color: inherit; text-decoration: none; }",
+    "img { max-width: 100%; }",
+    ".grain {",
+    "  position: fixed; inset: 0; z-index: 60; pointer-events: none; opacity: .05;",
+    "  background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E\");",
+    "}",
+    ".topbar {",
+    "  display: flex; align-items: center; gap: 24px;",
+    "  padding: 18px 24px;",
+    "  border-bottom: 1px solid var(--line);",
+    "  text-transform: uppercase; letter-spacing: .12em; font-size: 12px;",
+    "}",
+    ".brand { font-family: var(--display); font-weight: 800; font-size: 22px; letter-spacing: -.02em; display: inline-flex; align-items: center; gap: 10px; }",
+    ".brand:hover { color: var(--lime); }",
+    ".brand-logo { width: 26px; height: 26px; object-fit: contain; }",
+    ".download-head { display: flex; align-items: center; gap: 22px; }",
+    ".page-logo { height: 120px; width: auto; display: block; }",
+    ".nav { display: flex; gap: 18px; margin-left: auto; }",
+    ".nav-link { color: var(--muted); padding-bottom: 2px; border-bottom: 1px solid transparent; }",
+    ".nav-link:hover, .nav-link.active { color: var(--paper); border-color: var(--lime); }",
+    ".cursor { color: var(--lime); animation: blink 1.1s steps(1) infinite; }",
+    ".ticker { overflow: hidden; white-space: nowrap; background: var(--lime); color: var(--ink); border-bottom: 1px solid var(--ink); padding: 8px 0; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; }",
+    ".ticker-track { display: inline-block; animation: marquee 42s linear infinite; will-change: transform; }",
+    ".ticker:hover .ticker-track { animation-play-state: paused; }",
+    "main { max-width: 1320px; margin: 0 auto; padding: 0 24px; }",
+    ".hero { display: grid; grid-template-columns: 1.15fr .85fr; gap: 56px; align-items: end; padding: clamp(48px, 8vw, 110px) 0 64px; border-bottom: 1px solid var(--line); }",
+    ".eyebrow { margin: 0 0 18px; color: var(--muted); text-transform: uppercase; letter-spacing: .3em; font-size: 11px; }",
+    ".hero-title { margin: 0; font-family: var(--display); font-weight: 800; font-size: clamp(5rem, 18vw, 15rem); line-height: .78; letter-spacing: -.07em; }",
+    ".hero-o { -webkit-text-stroke: 2px var(--lime); color: transparent; }",
+    ".lede { max-width: 56ch; font-size: clamp(1rem, 1.5vw, 1.18rem); color: var(--paper); opacity: .92; }",
+    ".hero-actions { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 28px; }",
+    ".button { display: inline-block; padding: 12px 18px; border: 1px solid var(--line); color: var(--paper); text-transform: uppercase; letter-spacing: .12em; font-size: 12px; transition: transform .15s ease, background .15s ease, color .15s ease; }",
+    ".button:hover { transform: translate(-2px, -2px); box-shadow: 4px 4px 0 var(--lime); }",
+    ".button-lime { background: var(--lime); color: var(--ink); border-color: var(--lime); }",
+    ".button-lime:hover { box-shadow: 4px 4px 0 var(--paper); }",
+    ".terminal { border: 1px solid var(--line); background: var(--ink-2); box-shadow: 10px 10px 0 rgba(0,0,0,.35); }",
+    ".terminal-bar { display: flex; align-items: center; gap: 7px; padding: 10px 12px; border-bottom: 1px solid var(--line); }",
+    ".light { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }",
+    ".red { background: #ff5f56; } .yellow { background: #ffbd2e; } .green { background: #27c93f; }",
+    ".terminal-title { margin-left: 8px; color: var(--muted); font-size: 11px; letter-spacing: .1em; }",
+    ".terminal-code { margin: 0; padding: 18px; overflow-x: auto; font-size: 12.5px; line-height: 1.75; color: #d9deca; }",
+    ".terminal-foot { display: flex; align-items: center; gap: 8px; padding: 10px 18px 14px; margin: 0; color: var(--muted); font-size: 12px; }",
+    ".terminal-input { flex: 1; min-width: 0; background: transparent; border: 0; border-bottom: 1px dashed var(--line); outline: 0; color: var(--lime); font-family: var(--mono); font-size: 12px; padding: 3px 2px; }",
+    ".terminal-input:focus { border-bottom-color: var(--lime); }",
+    ".terminal-input::placeholder { color: var(--muted); }",
+    ".terminal-output { margin: 0; padding: 10px 18px 16px; border-top: 1px dashed var(--line); color: #d9deca; font-size: 12px; white-space: pre-wrap; min-height: 38px; }",
+    ".prompt { color: var(--lime); }",
+    ".definitions { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; padding: 72px 0; border-bottom: 1px solid var(--line); }",
+    ".card { position: relative; padding: 32px; border: 1px solid var(--line); background: var(--ink); transition: transform .18s ease, box-shadow .18s ease; }",
+    ".card:hover { transform: translate(-4px, -4px); box-shadow: 8px 8px 0 var(--line); }",
+    ".card-index { position: absolute; top: 18px; right: 20px; margin: 0; color: var(--muted); font-size: 12px; }",
+    ".card-title { margin: 0; font-family: var(--display); font-weight: 800; text-transform: uppercase; letter-spacing: -.04em; font-size: clamp(2.4rem, 5vw, 4rem); line-height: 1; }",
+    ".card-lime .card-title { color: var(--lime); }",
+    ".card-rust .card-title { color: var(--rust); }",
+    ".card-body { margin: 16px 0 0; max-width: 42ch; }",
+    ".features { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--line); }",
+    ".feature { padding: 28px 24px; border-right: 1px solid var(--line); transition: background .15s ease; }",
+    ".feature:last-child { border-right: 0; }",
+    ".feature:hover { background: var(--ink-2); }",
+    ".feature-number { display: block; color: var(--lime); font-size: 11px; letter-spacing: .2em; }",
+    ".feature-title { margin: 12px 0 8px; font-family: var(--display); font-weight: 700; text-transform: uppercase; letter-spacing: -.02em; font-size: 24px; }",
+    ".feature-body { margin: 0; color: var(--muted); font-size: 14px; }",
+    ".section-label { display: flex; align-items: center; gap: 8px; margin: 0 0 16px; color: var(--muted); text-transform: uppercase; letter-spacing: .28em; font-size: 11px; }",
+    ".section-mark { color: var(--lime); }",
+    ".section-title { margin: 0 0 14px; font-family: var(--display); font-weight: 800; letter-spacing: -.04em; line-height: .95; text-transform: uppercase; font-size: clamp(2.2rem, 5vw, 4.2rem); }",
+    ".section-body { margin: 0; max-width: 52ch; color: var(--muted); }",
+    ".code-section { display: grid; grid-template-columns: .9fr 1.1fr; gap: 48px; padding: 72px 0; border-bottom: 1px solid var(--line); align-items: center; }",
+    ".code-card { border: 1px solid var(--line); background: var(--ink-2); padding: 22px; }",
+    ".code-block { margin: 0; overflow-x: auto; font-size: 13px; line-height: 1.8; color: #d9deca; }",
+    ".code-note { margin: 14px 0 0; color: var(--muted); font-size: 12px; }",
+    ".tok-key { color: var(--rust); }",
+    ".tok-fn { color: var(--lime); }",
+    ".tok-str { color: #9fd6ff; }",
+    ".tok-comment { color: var(--muted); }",
+    ".teaser { padding: 72px 0; border-bottom: 1px solid var(--line); }",
+    ".chips { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }",
+    ".chip { padding: 8px 14px; border: 1px solid var(--line); color: var(--muted); font-size: 13px; transition: all .15s ease; }",
+    ".chip:hover { border-color: var(--lime); color: var(--lime); transform: translateY(-2px); }",
+    ".manifesto { padding: 96px 0; }",
+    ".manifesto-big { margin: 0; max-width: 20ch; font-family: var(--display); font-weight: 800; text-transform: uppercase; letter-spacing: -.045em; line-height: .9; font-size: clamp(2.6rem, 7vw, 6rem); }",
+    ".manifesto-big em { color: var(--lime); font-style: normal; }",
+    ".manifesto-small { margin: 24px 0 0; color: var(--muted); }",
+    ".footer { border-top: 1px solid var(--line); padding: 56px 24px 40px; max-width: 1320px; margin: 0 auto; }",
+    ".footer-big { margin: 0; font-family: var(--display); font-weight: 800; text-transform: uppercase; letter-spacing: -.05em; line-height: .85; font-size: clamp(3rem, 12vw, 10rem); color: var(--lime); }",
+    ".footer-small { margin: 24px 0 0; max-width: 60ch; color: var(--muted); font-size: 13px; }",
+    ".page-hero { padding: clamp(48px, 8vw, 96px) 0 40px; border-bottom: 1px solid var(--line); }",
+    ".page-title { margin: 0 0 20px; font-family: var(--display); font-weight: 800; text-transform: uppercase; letter-spacing: -.05em; line-height: .88; font-size: clamp(3rem, 10vw, 8rem); }",
+    ".prose { max-width: 78ch; padding: 56px 0 80px; }",
+    ".prose h2 { margin: 56px 0 16px; font-family: var(--display); font-weight: 800; text-transform: uppercase; letter-spacing: -.03em; font-size: clamp(1.8rem, 3.4vw, 2.8rem); }",
+    ".prose h2:first-child { margin-top: 0; }",
+    ".prose p { margin: 0 0 16px; color: #d9d6c7; }",
+    ".stages { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin: 24px 0; }",
+    ".stage { border: 1px solid var(--line); padding: 20px; }",
+    ".stage-number { color: var(--rust); font-size: 11px; letter-spacing: .2em; }",
+    ".stage h3 { margin: 8px 0 4px; font-family: var(--display); text-transform: uppercase; letter-spacing: -.02em; }",
+    ".stage p { margin: 0; color: var(--muted); font-size: 14px; }",
+    ".stage-done { border-color: var(--lime); }",
+    ".stage-active { border-color: var(--amber); }",
+    ".stage-planned { border-color: var(--red); }",
+    ".stage-done .stage-number { color: var(--lime); }",
+    ".stage-active .stage-number { color: var(--amber); }",
+    ".stage-planned .stage-number { color: var(--red); }",
+    ".status-list { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 10px; }",
+    ".status-item { color: var(--paper); border-left: 3px solid var(--line); padding-left: 12px; }",
+    ".status-item.stage-done { border-left-color: var(--lime); }",
+    ".status-item.stage-active { border-left-color: var(--amber); }",
+    ".status-item.stage-planned { border-left-color: var(--red); }",
+    ".faq { border-bottom: 1px solid var(--line); padding: 14px 0; }",
+    ".faq summary { cursor: pointer; font-family: var(--display); font-weight: 700; text-transform: uppercase; letter-spacing: -.01em; }",
+    ".faq summary:hover { color: var(--lime); }",
+    ".faq p { margin: 12px 0 0; color: var(--muted); }",
+    ".library-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1px; background: var(--line); margin: 40px 0 0; border: 1px solid var(--line); }",
+    ".module { background: var(--ink); padding: 22px; transition: background .15s ease; }",
+    ".module:hover { background: var(--ink-2); }",
+    ".module-name { margin: 0 0 6px; font-family: var(--display); font-weight: 700; font-size: 22px; color: var(--lime); letter-spacing: -.02em; }",
+    ".module-name a { color: inherit; text-decoration: none; }",
+    ".module-name a:hover { text-decoration: underline; }",
+    ".module-body { margin: 0; color: var(--muted); font-size: 13px; }",
+    ".module-count { margin: 10px 0 0; color: var(--rust); text-transform: uppercase; letter-spacing: .16em; font-size: 10px; }",
+    ".doc-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 48px; padding: 56px 0 80px; align-items: start; }",
+    ".doc-toc { position: sticky; top: 24px; max-height: calc(100vh - 48px); overflow-y: auto; border: 1px solid var(--line); padding: 18px; background: var(--ink-2); }",
+    ".toc-title { margin: 0 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .2em; font-size: 10px; }",
+    ".doc-toc a { display: block; padding: 4px 0; color: var(--muted); font-size: 13px; }",
+    ".doc-toc a:hover { color: var(--lime); }",
+    ".doc-body { min-width: 0; }",
+    ".doc-section { padding-bottom: 36px; margin-bottom: 36px; border-bottom: 1px solid var(--line); }",
+    ".doc-section h2 { margin: 0 0 14px; font-family: var(--display); font-weight: 800; text-transform: uppercase; letter-spacing: -.03em; font-size: clamp(1.7rem, 3vw, 2.4rem); }",
+    ".doc-section h3 { margin: 28px 0 10px; font-family: var(--display); font-weight: 700; text-transform: uppercase; letter-spacing: -.01em; font-size: 18px; color: var(--lime); }",
+    ".doc-section p { color: #d9d6c7; }",
+    ".doc-section .code-block { margin: 14px 0 20px; background: var(--ink-2); border: 1px solid var(--line); padding: 16px; }",
+    ".doc-note { border-left: 2px solid var(--rust); background: var(--ink-2); padding: 10px 14px; color: var(--muted) !important; }",
+    ".doc-note strong { color: var(--rust); text-transform: uppercase; letter-spacing: .12em; font-size: 11px; }",
+    ".module-reference { margin: 0; border: 1px solid var(--line); }",
+    ".library-reference { max-width: none; padding: 0 0 80px; }",
+    ".module-ref { padding: 22px; border-bottom: 1px solid var(--line); background: var(--ink); }",
+    ".module-ref:last-child { border-bottom: 0; }",
+    ".module-ref-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }",
+    ".module-ref h3 { margin: 0; font-size: 20px; }",
+    ".module-ref h3 code { background: none; border: 0; padding: 0; color: var(--lime); }",
+    ".api { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 0; }",
+    ".api code { font-size: 12px; background: var(--ink-2); border: 1px solid var(--line); padding: 2px 6px; }",
+    ".doc-section ul, .doc-section ol { padding-left: 22px; color: #d9d6c7; }",
+    ".doc-section li { margin: 6px 0; }",
+    ".doc-section code { background: var(--ink-2); border: 1px solid var(--line); padding: 1px 5px; font-size: .9em; }",
+    ".data-table { width: 100%; border-collapse: collapse; margin: 18px 0 8px; font-size: 14px; }",
+    ".data-table th { text-align: left; text-transform: uppercase; letter-spacing: .12em; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line); padding: 10px 12px; }",
+    ".data-table td { border-bottom: 1px solid var(--line); padding: 10px 12px; vertical-align: top; }",
+    ".data-table tbody tr:hover td { background: var(--ink-2); }",
+    ".module-index { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin: 18px 0; }",
+    ".module-index-item { border: 1px solid var(--line); padding: 12px 14px; display: grid; gap: 4px; }",
+    ".module-index-item:hover { border-color: var(--lime); }",
+    ".module-index-name { font-family: var(--display); text-transform: uppercase; letter-spacing: .04em; font-size: 13px; }",
+    ".module-index-body { color: var(--muted); font-size: 12px; line-height: 1.5; }",
+    ".releases { display: grid; gap: 12px; margin: 24px 0; }",
+    ".release { border: 1px solid var(--line); background: var(--ink-2); padding: 20px; }",
+    ".release-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }",
+    ".release-tag { font-family: var(--display); font-size: 20px; }",
+    ".release-badge { font-size: 10px; text-transform: uppercase; letter-spacing: .16em; padding: 2px 8px; border: 1px solid currentColor; }",
+    ".release-latest .release-badge { color: var(--lime); }",
+    ".release-release .release-badge { color: var(--paper); }",
+    ".release-prerelease .release-badge { color: var(--amber); }",
+    ".release-date { color: var(--muted); font-size: 12px; }",
+    ".release-name { color: var(--muted); margin: 4px 0 14px; font-size: 14px; }",
+    ".release-assets { display: flex; flex-wrap: wrap; gap: 8px; }",
+    ".release-asset { display: inline-flex; align-items: center; gap: 10px; border: 1px solid var(--line); padding: 8px 12px; font-size: 13px; }",
+    ".release-asset:hover { border-color: var(--lime); color: var(--lime); }",
+    ".release-asset-size { color: var(--muted); font-size: 11px; }",
+    ".release-link { display: inline-block; margin-top: 14px; color: var(--muted); font-size: 12px; }",
+    ".release-link:hover { color: var(--lime); }",
+    ".release-empty { color: var(--muted); font-size: 13px; margin: 0; }",
+    ".download-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin: 40px 0 0; }",
+    ".download-card { border: 1px solid var(--line); background: var(--ink-2); padding: 24px; }",
+    ".download-tag { margin: 0; color: var(--rust); text-transform: uppercase; letter-spacing: .2em; font-size: 10px; }",
+    ".download-title { margin: 8px 0 10px; font-family: var(--display); font-weight: 800; text-transform: uppercase; letter-spacing: -.02em; font-size: 24px; }",
+    ".download-body { margin: 0 0 16px; color: var(--muted); font-size: 14px; }",
+    ".download-card .code-block { background: var(--ink); border: 1px solid var(--line); padding: 14px; font-size: 12px; }",
+    ".examples-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; margin: 40px 0 0; }",
+    ".example-card { border: 1px solid var(--line); background: var(--ink-2); padding: 20px; }",
+    ".example-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }",
+    ".example-name { margin: 0; font-family: var(--display); font-weight: 800; text-transform: uppercase; letter-spacing: -.02em; font-size: 22px; color: var(--lime); }",
+    ".example-file { color: var(--muted); font-size: 11px; white-space: nowrap; }",
+    ".example-body { color: var(--muted); font-size: 13px; }",
+    ".example-card .code-block { background: var(--ink); border: 1px solid var(--line); padding: 14px; font-size: 12px; max-height: 260px; overflow: auto; }",
+    ".rise { animation: rise .7s cubic-bezier(.2,.7,.2,1) both; }",
+    ".hero-title.rise { animation-delay: .05s; }",
+    ".lede.rise { animation-delay: .15s; }",
+    ".hero-actions.rise { animation-delay: .25s; }",
+    ".terminal.rise { animation-delay: .2s; }",
+    "@keyframes blink { 50% { opacity: 0; } }",
+    "@keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.75); } }",
+    "@keyframes marquee { from { transform: translateX(0); } to { transform: translateX(-50%); } }",
+    "@keyframes rise { from { opacity: 0; transform: translateY(26px); } to { opacity: 1; transform: none; } }",
+    "@media (max-width: 980px) {",
+    "  .hero { grid-template-columns: 1fr; align-items: start; }",
+    "  .features { grid-template-columns: repeat(2, 1fr); }",
+    "  .feature:nth-child(2) { border-right: 0; }",
+    "  .code-section { grid-template-columns: 1fr; }",
+    "  .doc-layout { grid-template-columns: 1fr; gap: 24px; }",
+    "  .doc-toc { position: static; }",
+    "}",
+    "@media (max-width: 640px) {",
+    "  .topbar { flex-wrap: wrap; gap: 12px; }",
+    "  .nav { margin-left: 0; }",
+    "  .definitions { grid-template-columns: 1fr; }",
+    "  .features { grid-template-columns: 1fr; }",
+    "  .feature { border-right: 0; border-bottom: 1px solid var(--line); }",
+    "  .stages { grid-template-columns: 1fr; }",
+    "}",
+    "@media (prefers-reduced-motion: reduce) {",
+    "  *, *::before, *::after { animation: none !important; transition: none !important; }",
+    "  .ticker-track { animation: marquee 42s linear infinite !important; }",
+    "}",
+  ];
+  return join(lines, "\n") + "\n";
+}
+
+// ----------------------------------- Build ----------------------------------
+
+let pages = [
+  {path: "index.html", content: indexPage()},
+  {path: "docs.html", content: docsPage()},
+  {path: "library.html", content: libraryPage()},
+  {path: "examples.html", content: examplesPage()},
+  {path: "download.html", content: downloadPage()},
+  {path: "about.html", content: aboutPage()},
+  {path: "style.css", content: styles()},
+];
+
+let written = web.writeSite(outDir, pages);
+
+// The language logo: favicon and brand mark.
+let icon = paths.joinPath([paths.dirname(scriptPath()), "..", "icon.png"]);
+if (fileExists(icon)) {
+  copyFile(icon, paths.joinPath([outDir, "icon.png"]));
+  written += 1;
+}
+
+print("wrote", written, "files to", outDir);
