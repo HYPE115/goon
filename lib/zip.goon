@@ -1,0 +1,185 @@
+// ZIP archives in pure GOON: build and extract in memory.
+//
+//   let zip = import("zip");
+//
+//   let archive = zip.zip([
+//     {path: "hello.txt", content: "hello"},
+//     {path: "data.bin", content: [1, 2, 3]},
+//   ]);
+//   writeFile("archive.zip", archive);
+//
+//   let entries = zip.unzip(readBytes("archive.zip"));
+//   for entry in entries {
+//     print(entry.path, entry.size);
+//   }
+//
+// Entries store their content deflated when that is smaller, stored
+// otherwise. unzip returns [{path, content (byte list), size,
+// compressedSize, method}]. Inputs may be strings (UTF-8) or byte lists;
+// archives produced here are readable by standard ZIP tools and vice versa.
+
+let _buffer = import("buffer");
+let _compression = import("compression");
+
+function _bytes(value) {
+  if (type(value) == "list") {
+    return _buffer.fromArray(value);
+  }
+  if (type(value) == "string") {
+    return _buffer.fromString(value);
+  }
+  error("zip: expected a string or a byte list");
+}
+
+function _u16(value) {
+  return [value % 256, floor(value / 256) % 256];
+}
+
+function _u32(value) {
+  let result = [];
+  for shift in range(0, 4) {
+    push(result, floor(value / pow(256, shift)) % 256);
+  }
+  return result;
+}
+
+function _append(target, values) {
+  for value in values {
+    push(target, value);
+  }
+}
+
+function _readU16(data, position) {
+  return data[position] + data[position + 1] * 256;
+}
+
+function _readU32(data, position) {
+  return data[position] + data[position + 1] * 256 + data[position + 2] * 65536 +
+    data[position + 3] * 16777216;
+}
+
+// Builds a ZIP archive from [{path, content}]. Content is a string or a
+// byte list; timestamps are fixed at 1980-01-01.
+function zip(entries) {
+  let output = [];
+  let central = [];
+  let count = 0;
+  for entry in entries {
+    let name = _buffer.fromString(str(entry.path));
+    let content = _bytes(entry.content);
+    let deflated = _compression.deflateRaw(content);
+    let method = 0;
+    let payload = content;
+    if (len(deflated) < len(content)) {
+      method = 8;
+      payload = deflated;
+    }
+    let checksum = _compression.crc32(content);
+    let offset = len(output);
+
+    _append(output, [80, 75, 3, 4]);
+    _append(output, _u16(20));
+    _append(output, _u16(0));
+    _append(output, _u16(method));
+    _append(output, _u16(0));
+    _append(output, _u16(33));
+    _append(output, _u32(checksum));
+    _append(output, _u32(len(payload)));
+    _append(output, _u32(len(content)));
+    _append(output, _u16(len(name)));
+    _append(output, _u16(0));
+    _append(output, name);
+    _append(output, payload);
+
+    _append(central, [80, 75, 1, 2]);
+    _append(central, _u16(20));
+    _append(central, _u16(20));
+    _append(central, _u16(0));
+    _append(central, _u16(method));
+    _append(central, _u16(0));
+    _append(central, _u16(33));
+    _append(central, _u32(checksum));
+    _append(central, _u32(len(payload)));
+    _append(central, _u32(len(content)));
+    _append(central, _u16(len(name)));
+    _append(central, _u16(0));
+    _append(central, _u16(0));
+    _append(central, _u16(0));
+    _append(central, _u16(0));
+    _append(central, _u32(0));
+    _append(central, _u32(offset));
+    _append(central, name);
+    count += 1;
+  }
+  let centralOffset = len(output);
+  _append(output, central);
+  _append(output, [80, 75, 5, 6]);
+  _append(output, _u16(0));
+  _append(output, _u16(0));
+  _append(output, _u16(count));
+  _append(output, _u16(count));
+  _append(output, _u32(len(central)));
+  _append(output, _u32(centralOffset));
+  _append(output, _u16(0));
+  return output;
+}
+
+// Extracts a ZIP archive (stored or deflated entries).
+function unzip(value) {
+  let data = _bytes(value);
+  let lowest = len(data) - 22;
+  if (lowest < 0) {
+    lowest = 0;
+  }
+  let eocd = -1;
+  for i in range(lowest, -1, -1) {
+    if (data[i] == 80 and data[i + 1] == 75 and data[i + 2] == 5 and data[i + 3] == 6) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) {
+    error("zip: end of central directory not found");
+  }
+  let count = _readU16(data, eocd + 10);
+  let position = _readU32(data, eocd + 16);
+  let entries = [];
+  for n in range(0, count) {
+    if (_readU32(data, position) != 33639248) {
+      error("zip: bad central directory entry");
+    }
+    let method = _readU16(data, position + 10);
+    let compressedSize = _readU32(data, position + 20);
+    let uncompressedSize = _readU32(data, position + 24);
+    let nameLength = _readU16(data, position + 28);
+    let extraLength = _readU16(data, position + 30);
+    let commentLength = _readU16(data, position + 32);
+    let localOffset = _readU32(data, position + 42);
+    let name = _buffer.toString(slice(data, position + 46, position + 46 + nameLength));
+    if (_readU32(data, localOffset) != 67324752) {
+      error("zip: bad local header for '" + name + "'");
+    }
+    let localNameLength = _readU16(data, localOffset + 26);
+    let localExtraLength = _readU16(data, localOffset + 28);
+    let start = localOffset + 30 + localNameLength + localExtraLength;
+    let payload = slice(data, start, start + compressedSize);
+    let content = payload;
+    if (method == 8) {
+      content = _compression.inflateRaw(payload);
+    } else if (method != 0) {
+      error("zip: unsupported compression method " + str(method));
+    }
+    if (len(content) != uncompressedSize) {
+      error("zip: size mismatch for '" + name + "'");
+    }
+    push(entries, {
+      path: name,
+      content: content,
+      size: uncompressedSize,
+      compressedSize: compressedSize,
+      method: method,
+    });
+    position += 46 + nameLength + extraLength + commentLength;
+  }
+  return entries;
+}

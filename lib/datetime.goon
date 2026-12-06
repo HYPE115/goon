@@ -1,7 +1,21 @@
-// UTC date and time helpers for Unix timestamps.
+// UTC date and time helpers for Unix timestamps, with ISO 8601 parsing,
+// calendar arithmetic and fixed-offset time zones.
 //
 //   let dt = import("datetime");
-//   print(dt.formatDateTime(clock()));
+//   print(dt.formatDateTime(dt.now()));
+//
+//   let stamp = dt.parse("2026-12-06T14:30:00Z");
+//   print(dt.toIso(stamp));
+//   print(dt.addMonths(stamp, 1));
+//   print(dt.startOf(stamp, "month"));
+//
+//   let paris = dt.timezone(60);       // UTC+01:00, no daylight saving
+//   print(paris.name, paris.format(stamp));
+//
+// Timestamps are numbers of seconds since 1970-01-01T00:00:00Z. The clock()
+// builtin returns milliseconds; now() converts it to seconds. There is no
+// time-zone database: timezone() takes a fixed offset in minutes (or text
+// such as "+02:00") and never applies daylight saving.
 
 function dateParts(timestamp) {
   let seconds = int(timestamp);
@@ -30,12 +44,46 @@ function dateParts(timestamp) {
   return {year: year, month: month, day: day, hour: hour, minute: minute, second: second};
 }
 
-function _pad2(value) {
-  let text = str(value);
-  if (len(text) < 2) {
-    return "0" + text;
+// Inverse of dateParts: the days-from-civil algorithm.
+function _daysFromCivil(year, month, day) {
+  let y = year;
+  if (month <= 2) {
+    y -= 1;
+  }
+  let era = floor(y / 400);
+  let yearOfEra = y - era * 400;
+  let monthPart = month - 3;
+  if (month <= 2) {
+    monthPart = month + 9;
+  }
+  let dayOfYear = floor((153 * monthPart + 2) / 5) + day - 1;
+  let dayOfEra = yearOfEra * 365 + floor(yearOfEra / 4) - floor(yearOfEra / 100) + dayOfYear;
+  return era * 146097 + dayOfEra - 719468;
+}
+
+function fromParts(year, month, day, hour, minute, second) {
+  if (month < 1 or month > 12) {
+    error("datetime: month must be between 1 and 12, got " + str(month));
+  }
+  if (day < 1 or day > daysInMonth(year, month)) {
+    error("datetime: invalid day " + str(day) + " for " + str(year) + "-" + str(month));
+  }
+  if (hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second >= 60) {
+    error("datetime: invalid time " + str(hour) + ":" + str(minute) + ":" + str(second));
+  }
+  return _daysFromCivil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
+}
+
+function _pad(value, width) {
+  let text = str(int(value));
+  while (len(text) < width) {
+    text = "0" + text;
   }
   return text;
+}
+
+function _pad2(value) {
+  return _pad(value, 2);
 }
 
 function formatDate(timestamp) {
@@ -62,6 +110,249 @@ function daysInMonth(year, month) {
     return 29;
   }
   return days[month - 1];
+}
+
+function now() {
+  return int(clock() / 1000);
+}
+
+function _parseOffset(text) {
+  let sign = 1;
+  let value = text;
+  if (len(value) > 0 and value[0] == "-") {
+    sign = -1;
+  }
+  if (len(value) > 0 and (value[0] == "-" or value[0] == "+")) {
+    value = slice(value, 1, len(value));
+  }
+  let hours = 0;
+  let minutes = 0;
+  if (contains(value, ":")) {
+    let pieces = split(value, ":");
+    hours = num(pieces[0]);
+    minutes = num(pieces[1]);
+  } else if (len(value) > 2) {
+    hours = num(slice(value, 0, len(value) - 2));
+    minutes = num(slice(value, len(value) - 2, len(value)));
+  } else {
+    hours = num(value);
+  }
+  return sign * (hours * 3600 + minutes * 60);
+}
+
+// Parses ISO 8601 dates: "2026-12-06", "2026-12-06 14:30:00",
+// "2026-12-06T14:30:00Z" or with an offset such as "+02:00" / "-0530".
+// Text without an offset is treated as UTC.
+function parse(text) {
+  let value = trim(text);
+  if (len(value) == 0) {
+    error("datetime: cannot parse an empty date");
+  }
+  let offsetSeconds = 0;
+  if (endsWith(value, "Z") or endsWith(value, "z")) {
+    value = slice(value, 0, len(value) - 1);
+  } else {
+    let signIndex = -1;
+    for i in range(len(value) - 1, 9, -1) {
+      if (value[i] == "+" or value[i] == "-") {
+        signIndex = i;
+        break;
+      }
+    }
+    if (signIndex > 0) {
+      offsetSeconds = _parseOffset(slice(value, signIndex, len(value)));
+      value = slice(value, 0, signIndex);
+    }
+  }
+  let dateText = value;
+  let timeText = "";
+  let separator = indexOf(value, "T");
+  if (separator < 0) {
+    separator = indexOf(value, " ");
+  }
+  if (separator > 0) {
+    dateText = slice(value, 0, separator);
+    timeText = trim(slice(value, separator + 1, len(value)));
+  }
+  let pieces = split(dateText, "-");
+  if (len(pieces) != 3) {
+    error("datetime: expected YYYY-MM-DD, got '" + text + "'");
+  }
+  let year = num(pieces[0]);
+  let month = num(pieces[1]);
+  let day = num(pieces[2]);
+  let hour = 0;
+  let minute = 0;
+  let second = 0;
+  if (len(timeText) > 0) {
+    let clockParts = split(timeText, ":");
+    if (len(clockParts) < 2) {
+      error("datetime: expected HH:MM[:SS], got '" + timeText + "'");
+    }
+    hour = num(clockParts[0]);
+    minute = num(clockParts[1]);
+    if (len(clockParts) > 2) {
+      second = int(num(clockParts[2]));
+    }
+  }
+  return fromParts(year, month, day, hour, minute, second) - offsetSeconds;
+}
+
+function fromIso(text) {
+  return parse(text);
+}
+
+function toIso(timestamp) {
+  let parts = dateParts(timestamp);
+  return _pad(parts.year, 4) + "-" + _pad2(parts.month) + "-" + _pad2(parts.day) + "T" +
+    _pad2(parts.hour) + ":" + _pad2(parts.minute) + ":" + _pad2(parts.second) + "Z";
+}
+
+function addDays(timestamp, days) {
+  return timestamp + days * 86400;
+}
+
+// Calendar-aware month arithmetic; the day is clamped to the target month
+// (31 January + 1 month = 28 or 29 February).
+function addMonths(timestamp, months) {
+  let parts = dateParts(timestamp);
+  let total = parts.year * 12 + (parts.month - 1) + months;
+  let year = floor(total / 12);
+  let month = total - year * 12 + 1;
+  let day = parts.day;
+  let limit = daysInMonth(year, month);
+  if (day > limit) {
+    day = limit;
+  }
+  return fromParts(year, month, day, parts.hour, parts.minute, parts.second);
+}
+
+// Calendar-aware year arithmetic (29 February becomes 28 February).
+function addYears(timestamp, years) {
+  return addMonths(timestamp, years * 12);
+}
+
+// Seconds from first to second (negative when second is earlier).
+function diff(first, second) {
+  return second - first;
+}
+
+// Start of "second", "minute", "hour", "day", "week" (Monday), "month" or
+// "year", in UTC.
+function startOf(timestamp, unit) {
+  let parts = dateParts(timestamp);
+  if (unit == "year") {
+    return fromParts(parts.year, 1, 1, 0, 0, 0);
+  }
+  if (unit == "month") {
+    return fromParts(parts.year, parts.month, 1, 0, 0, 0);
+  }
+  if (unit == "week") {
+    let days = floor(timestamp / 86400);
+    let weekday = (days + 4) % 7;
+    if (weekday < 0) {
+      weekday += 7;
+    }
+    let mondayBased = (weekday + 6) % 7;
+    return (days - mondayBased) * 86400;
+  }
+  if (unit == "day") {
+    return fromParts(parts.year, parts.month, parts.day, 0, 0, 0);
+  }
+  if (unit == "hour") {
+    return fromParts(parts.year, parts.month, parts.day, parts.hour, 0, 0);
+  }
+  if (unit == "minute") {
+    return fromParts(parts.year, parts.month, parts.day, parts.hour, parts.minute, 0);
+  }
+  if (unit == "second") {
+    return floor(timestamp);
+  }
+  error("startOf: unknown unit '" + unit + "'");
+}
+
+// Last second of "second", "minute", "hour", "day", "week" (Monday), "month"
+// or "year", in UTC.
+function endOf(timestamp, unit) {
+  let parts = dateParts(timestamp);
+  if (unit == "year") {
+    return fromParts(parts.year, 12, 31, 23, 59, 59);
+  }
+  if (unit == "month") {
+    return fromParts(parts.year, parts.month, daysInMonth(parts.year, parts.month), 23, 59, 59);
+  }
+  if (unit == "week") {
+    return startOf(timestamp, "week") + 7 * 86400 - 1;
+  }
+  if (unit == "day") {
+    return fromParts(parts.year, parts.month, parts.day, 23, 59, 59);
+  }
+  if (unit == "hour") {
+    return fromParts(parts.year, parts.month, parts.day, parts.hour, 59, 59);
+  }
+  if (unit == "minute") {
+    return fromParts(parts.year, parts.month, parts.day, parts.hour, parts.minute, 59);
+  }
+  if (unit == "second") {
+    return floor(timestamp);
+  }
+  error("endOf: unknown unit '" + unit + "'");
+}
+
+// A fixed-offset time zone. offset is a number of minutes east of UTC or
+// text such as "UTC", "Z", "+02:00" or "-05:30". Returns
+// {offsetMinutes, offsetSeconds, name, parts, format, toIso}.
+function timezone(offset) {
+  let minutes = 0;
+  if (offset != nil) {
+    if (type(offset) == "number") {
+      minutes = offset;
+    } else {
+      let text = upper(trim(str(offset)));
+      if (text == "UTC" or text == "Z" or text == "GMT") {
+        minutes = 0;
+      } else {
+        if (startsWith(text, "UTC")) {
+          text = slice(text, 3, len(text));
+        }
+        if (startsWith(text, "GMT")) {
+          text = slice(text, 3, len(text));
+        }
+        minutes = _parseOffset(text) / 60;
+      }
+    }
+  }
+  let seconds = minutes * 60;
+  let name = "UTC";
+  if (minutes > 0) {
+    name = "UTC+" + _pad2(int(minutes / 60)) + ":" + _pad2(int(minutes % 60));
+  }
+  if (minutes < 0) {
+    name = "UTC-" + _pad2(int(abs(minutes) / 60)) + ":" + _pad2(int(abs(minutes) % 60));
+  }
+  let suffix = "Z";
+  if (minutes > 0) {
+    suffix = "+" + _pad2(int(minutes / 60)) + ":" + _pad2(int(minutes % 60));
+  }
+  if (minutes < 0) {
+    suffix = "-" + _pad2(int(abs(minutes) / 60)) + ":" + _pad2(int(abs(minutes) % 60));
+  }
+  return {
+    offsetMinutes: minutes,
+    offsetSeconds: seconds,
+    name: name,
+    parts: function(timestamp) {
+      return dateParts(timestamp + seconds);
+    },
+    format: function(timestamp) {
+      return formatDateTime(timestamp + seconds);
+    },
+    toIso: function(timestamp) {
+      let local = dateParts(timestamp + seconds);
+      return _pad(local.year, 4) + "-" + _pad2(local.month) + "-" + _pad2(local.day) + "T" +
+        _pad2(local.hour) + ":" + _pad2(local.minute) + ":" + _pad2(local.second) + suffix;
+    },
+  };
 }
 
 function formatDuration(seconds) {

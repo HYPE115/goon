@@ -1,19 +1,78 @@
-// A tiny test runner.
+// A tiny test runner with suites, hooks, expectations, mocks and snapshots.
 //
 //   let t = import("testing");
-//   t.test("addition", function() { t.assertEquals(1 + 1, 2); });
+//   t.describe("math", function() {
+//     t.beforeEach(function() { print("setup"); });
+//     t.test("addition", function() { t.expect(1 + 1).toBe(2); });
+//   });
 //   t.exitWithSummary();
 //
 // A failing assertion stops the run with an error and a non-zero exit code.
 // Every assertion has a `...Msg` variant that takes an extra message.
 
+let json = import("json");
+let regex = import("regex");
+
 let _passed = 0;
 let _failed = 0;
 
+// Suites for describe/beforeEach/afterEach; index 0 is the implicit root.
+let _suites = [{before: [], after: []}];
+let _currentTest = "<top>";
+let _snapshotCount = 0;
+let _snapshots = nil;
+let _snapshotPath = "goon_snapshots.json";
+
+function _indent() {
+  let result = "";
+  for i in range(0, len(_suites) - 1) {
+    result += "  ";
+  }
+  return result;
+}
+
+function _runHooks(hooks) {
+  for hook in hooks {
+    hook();
+  }
+}
+
+// Run a test, surrounded by the hooks of the enclosing suites.
 function test(name, callback) {
+  _currentTest = name;
+  _snapshotCount = 0;
+  for suite in _suites {
+    _runHooks(suite.before);
+  }
   callback();
+  for i in range(len(_suites) - 1, -1, -1) {
+    _runHooks(_suites[i].after);
+  }
   _passed += 1;
-  print("ok   " + name);
+  print("ok   " + _indent() + name);
+}
+
+// Group tests; hooks registered inside apply to that group only.
+function describe(name, callback) {
+  print("# " + _indent() + name);
+  push(_suites, {before: [], after: []});
+  callback();
+  pop(_suites);
+}
+
+function beforeEach(callback) {
+  push(_suites[len(_suites) - 1].before, callback);
+}
+
+function afterEach(callback) {
+  push(_suites[len(_suites) - 1].after, callback);
+}
+
+// ------------------------------- Assertions ---------------------------------
+
+function _fail(message) {
+  _failed += 1;
+  error(message);
 }
 
 function assertEquals(actual, expected) {
@@ -90,6 +149,151 @@ function assertNotNilMsg(value, message) {
     error(label);
   }
 }
+
+// ------------------------------ Expectations --------------------------------
+
+// Returns a map of matchers: toBe, toEqual, toBeTruthy, toBeFalsy, toBeNil,
+// toContain, toMatch, toMatchSnapshot.
+function expect(value) {
+  let matchers = {};
+  matchers.value = value;
+  matchers.toBe = function(expected) {
+    if (value != expected) {
+      _fail("expected " + str(expected) + ", got " + str(value));
+    }
+    return true;
+  };
+  matchers.toEqual = matchers.toBe;
+  matchers.toBeTruthy = function() {
+    if (not value) {
+      _fail("expected a truthy value, got " + str(value));
+    }
+    return true;
+  };
+  matchers.toBeFalsy = function() {
+    if (value) {
+      _fail("expected a falsy value, got " + str(value));
+    }
+    return true;
+  };
+  matchers.toBeNil = function() {
+    if (value != nil) {
+      _fail("expected nil, got " + str(value));
+    }
+    return true;
+  };
+  matchers.toContain = function(part) {
+    let kind = type(value);
+    if (kind != "string" and kind != "list") {
+      _fail("toContain expects a string or a list, got " + kind);
+    }
+    if (not contains(value, part)) {
+      _fail("expected " + str(value) + " to contain " + str(part));
+    }
+    return true;
+  };
+  matchers.toMatch = function(pattern) {
+    if (not regex.test(pattern, str(value))) {
+      _fail("expected '" + str(value) + "' to match /" + pattern + "/");
+    }
+    return true;
+  };
+  matchers.toMatchSnapshot = function() {
+    return _checkSnapshot(value);
+  };
+  return matchers;
+}
+
+// -------------------------------- Mocks -------------------------------------
+
+// A callable mock: call(args) records the call and forwards the args list to
+// the implementation.
+function mock(implementation) {
+  let calls = [];
+  return {
+    calls: calls,
+    call: function(args) {
+      push(calls, slice(args, 0, len(args)));
+      return implementation(args);
+    },
+    callCount: function() {
+      return len(calls);
+    },
+  };
+}
+
+// Replace object[method] with a recording wrapper of the given arity (0-3).
+// Returns {calls, restore}.
+function spyOn(object, method, arity) {
+  let original = object[method];
+  let calls = [];
+  let wrapper = nil;
+  if (arity == 0) {
+    wrapper = function() { push(calls, []); return original(); };
+  } else if (arity == 1) {
+    wrapper = function(a) { push(calls, [a]); return original(a); };
+  } else if (arity == 2) {
+    wrapper = function(a, b) { push(calls, [a, b]); return original(a, b); };
+  } else if (arity == 3) {
+    wrapper = function(a, b, c) { push(calls, [a, b, c]); return original(a, b, c); };
+  } else {
+    error("spyOn supports arities 0 to 3, got " + str(arity));
+  }
+  object[method] = wrapper;
+  return {
+    calls: calls,
+    restore: function() { object[method] = original; },
+  };
+}
+
+// ------------------------------- Snapshots ----------------------------------
+
+// Where snapshots are stored (default "goon_snapshots.json").
+function withSnapshots(path) {
+  _snapshotPath = path;
+  _snapshots = nil;
+  return _snapshotPath;
+}
+
+function _loadSnapshots() {
+  if (_snapshots != nil) {
+    return _snapshots;
+  }
+  if (fileExists(_snapshotPath)) {
+    let parsed = json.parseSafe(readFile(_snapshotPath));
+    if (parsed.ok and type(parsed.value) == "map") {
+      _snapshots = parsed.value;
+      return _snapshots;
+    }
+  }
+  _snapshots = {};
+  return _snapshots;
+}
+
+function _saveSnapshots() {
+  writeFile(_snapshotPath, json.stringify(_snapshots));
+}
+
+// Compare `value` with the stored snapshot for the current test. A missing
+// snapshot is recorded and passes.
+function _checkSnapshot(value) {
+  let key = _currentTest + " " + str(_snapshotCount);
+  _snapshotCount += 1;
+  let current = json.stringify(value);
+  let stored = _loadSnapshots();
+  if (not has(stored, key)) {
+    stored[key] = current;
+    _saveSnapshots();
+    print("     new snapshot: " + key);
+    return true;
+  }
+  if (stored[key] != current) {
+    _fail("snapshot mismatch for '" + key + "': stored " + stored[key] + ", got " + current);
+  }
+  return true;
+}
+
+// -------------------------------- Summary -----------------------------------
 
 function summary() {
   print("");

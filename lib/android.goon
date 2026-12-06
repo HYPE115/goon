@@ -1,0 +1,171 @@
+// Generate an Android Studio project that wraps a web UI in a WebView.
+//
+//   let android = import("android");
+//   android.scaffold("app-android", {
+//     name: "MyApp",
+//     package: "com.example.myapp",
+//     title: "My App",
+//     html: "<!DOCTYPE html><h1>Hello</h1>"
+//   });
+//
+// GOON does not compile APKs itself: the generated project is built with
+// Android Studio or Gradle.
+
+let paths = import("paths");
+let html = import("html");
+
+function _get(config, key, fallback) {
+  if (has(config, key)) {
+    return config[key];
+  }
+  return fallback;
+}
+
+function packagePath(packageName) {
+  return join(split(packageName, "."), "/");
+}
+
+function manifest(appName) {
+  return "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+    "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n" +
+    "  <application android:label=\"@string/app_name\" android:allowBackup=\"true\" android:theme=\"@android:style/Theme.Material.Light.NoActionBar\">\n" +
+    "    <activity android:name=\".MainActivity\" android:exported=\"true\">\n" +
+    "      <intent-filter>\n" +
+    "        <action android:name=\"android.intent.action.MAIN\" />\n" +
+    "        <category android:name=\"android.intent.category.LAUNCHER\" />\n" +
+    "      </intent-filter>\n" +
+    "    </activity>\n" +
+    "  </application>\n" +
+    "</manifest>\n";
+}
+
+function activity(packageName) {
+  return "package " + packageName + "\n\n" +
+    "import android.app.Activity\n" +
+    "import android.os.Bundle\n" +
+    "import android.webkit.WebView\n\n" +
+    "class MainActivity : Activity() {\n" +
+    "    override fun onCreate(savedInstanceState: Bundle?) {\n" +
+    "        super.onCreate(savedInstanceState)\n" +
+    "        val web = WebView(this)\n" +
+    "        web.settings.javaScriptEnabled = true\n" +
+    "        web.settings.domStorageEnabled = true\n" +
+    "        web.loadUrl(\"file:///android_asset/index.html\")\n" +
+    "        setContentView(web)\n" +
+    "    }\n" +
+    "}\n";
+}
+
+function settingsGradle(appName) {
+  return "pluginManagement {\n" +
+    "    repositories {\n" +
+    "        google()\n" +
+    "        mavenCentral()\n" +
+    "        gradlePluginPortal()\n" +
+    "    }\n" +
+    "}\n" +
+    "dependencyResolutionManagement {\n" +
+    "    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)\n" +
+    "    repositories {\n" +
+    "        google()\n" +
+    "        mavenCentral()\n" +
+    "    }\n" +
+    "}\n\n" +
+    "rootProject.name = \"" + appName + "\"\n" +
+    "include(\":app\")\n";
+}
+
+function rootBuildGradle() {
+  return "plugins {\n" +
+    "    id(\"com.android.application\") version \"8.5.2\" apply false\n" +
+    "    id(\"org.jetbrains.kotlin.android\") version \"1.9.24\" apply false\n" +
+    "}\n";
+}
+
+function appBuildGradle(packageName) {
+  return "plugins {\n" +
+    "    id(\"com.android.application\")\n" +
+    "    id(\"org.jetbrains.kotlin.android\")\n" +
+    "}\n\n" +
+    "android {\n" +
+    "    namespace = \"" + packageName + "\"\n" +
+    "    compileSdk = 34\n\n" +
+    "    defaultConfig {\n" +
+    "        applicationId = \"" + packageName + "\"\n" +
+    "        minSdk = 24\n" +
+    "        targetSdk = 34\n" +
+    "        versionCode = 1\n" +
+    "        versionName = \"1.0\"\n" +
+    "    }\n\n" +
+    "    buildTypes {\n" +
+    "        release {\n" +
+    "            isMinifyEnabled = false\n" +
+    "        }\n" +
+    "    }\n" +
+    "    compileOptions {\n" +
+    "        sourceCompatibility = JavaVersion.VERSION_17\n" +
+    "        targetCompatibility = JavaVersion.VERSION_17\n" +
+    "    }\n" +
+    "    kotlinOptions {\n" +
+    "        jvmTarget = \"17\"\n" +
+    "    }\n" +
+    "}\n\n" +
+    "dependencies {\n" +
+    "}\n";
+}
+
+function gradleProperties() {
+  return "android.useAndroidX=true\n" +
+    "kotlin.code.style=official\n" +
+    "org.gradle.jvmargs=-Xmx2048m\n";
+}
+
+function stringsXml(appName) {
+  return "<resources>\n" +
+    "    <string name=\"app_name\">" + html.escape(appName) + "</string>\n" +
+    "</resources>\n";
+}
+
+function readme(appName, packageName) {
+  return "# " + appName + "\n\n" +
+    "Android application scaffolded by GOON (" + packageName + ").\n\n" +
+    "The UI is a WebView that loads `app/src/main/assets/index.html`.\n" +
+    "Edit that file to change the interface.\n\n" +
+    "## Build\n\n" +
+    "1. Open this folder in Android Studio, or\n" +
+    "2. Run `gradle wrapper` once, then `./gradlew assembleDebug`.\n\n" +
+    "The APK is written to `app/build/outputs/apk/debug/`.\n";
+}
+
+function scaffold(outputDir, config) {
+  let appName = _get(config, "name", "GoonApp");
+  let packageName = _get(config, "package", "com.example.goonapp");
+  let title = _get(config, "title", appName);
+  let index = _get(
+    config,
+    "html",
+    html.document(title, nil, html.tag("h1", nil, html.text("Hello from GOON")))
+  );
+
+  let appDir = paths.joinPath([outputDir, "app"]);
+  let mainDir = paths.joinPath([appDir, "src", "main"]);
+  let sourceDir = paths.joinPath([mainDir, "java", packagePath(packageName)]);
+  let assetsDir = paths.joinPath([mainDir, "assets"]);
+  let resDir = paths.joinPath([mainDir, "res", "values"]);
+
+  mkdirAll(sourceDir);
+  mkdirAll(assetsDir);
+  mkdirAll(resDir);
+
+  writeFile(paths.joinPath([outputDir, "settings.gradle.kts"]), settingsGradle(appName));
+  writeFile(paths.joinPath([outputDir, "build.gradle.kts"]), rootBuildGradle());
+  writeFile(paths.joinPath([outputDir, "gradle.properties"]), gradleProperties());
+  writeFile(paths.joinPath([outputDir, "README.md"]), readme(appName, packageName));
+  writeFile(paths.joinPath([appDir, "build.gradle.kts"]), appBuildGradle(packageName));
+  writeFile(paths.joinPath([mainDir, "AndroidManifest.xml"]), manifest(appName));
+  writeFile(paths.joinPath([sourceDir, "MainActivity.kt"]), activity(packageName));
+  writeFile(paths.joinPath([assetsDir, "index.html"]), index);
+  writeFile(paths.joinPath([resDir, "strings.xml"]), stringsXml(appName));
+
+  return outputDir;
+}

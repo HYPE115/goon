@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -84,6 +85,7 @@ pub enum NativeKind {
     Try,
     Args,
     ReadFile,
+    ReadBytes,
     WriteFile,
     FileExists,
     ReadDir,
@@ -100,6 +102,15 @@ pub enum NativeKind {
     JsonParse,
     JsonStringify,
     HttpRequest,
+    HttpListen,
+    HttpAccept,
+    HttpRespond,
+    HttpClose,
+    HttpUpgrade,
+    WsConnect,
+    WsSend,
+    WsReceive,
+    WsClose,
     GfxCreate,
     GfxWidth,
     GfxHeight,
@@ -115,6 +126,9 @@ pub enum NativeKind {
     CopyFile,
     ExePath,
     ScriptPath,
+    Pid,
+    Platform,
+    MemoryUsage,
     UiWindow,
     UiLabel,
     UiInput,
@@ -267,6 +281,7 @@ pub fn install(globals: &Env) {
     define(&["try"], NativeKind::Try);
     define(&["args"], NativeKind::Args);
     define(&["readFile"], NativeKind::ReadFile);
+    define(&["readBytes"], NativeKind::ReadBytes);
     define(&["writeFile"], NativeKind::WriteFile);
     define(&["fileExists"], NativeKind::FileExists);
     define(&["readDir"], NativeKind::ReadDir);
@@ -283,6 +298,15 @@ pub fn install(globals: &Env) {
     define(&["jsonParse"], NativeKind::JsonParse);
     define(&["jsonStringify"], NativeKind::JsonStringify);
     define(&["httpRequest", "fetch"], NativeKind::HttpRequest);
+    define(&["httpListen"], NativeKind::HttpListen);
+    define(&["httpAccept"], NativeKind::HttpAccept);
+    define(&["httpRespond"], NativeKind::HttpRespond);
+    define(&["httpClose"], NativeKind::HttpClose);
+    define(&["httpUpgrade"], NativeKind::HttpUpgrade);
+    define(&["wsConnect"], NativeKind::WsConnect);
+    define(&["wsSend"], NativeKind::WsSend);
+    define(&["wsReceive"], NativeKind::WsReceive);
+    define(&["wsClose"], NativeKind::WsClose);
     define(&["gfxCreate", "canvas"], NativeKind::GfxCreate);
     define(&["gfxWidth"], NativeKind::GfxWidth);
     define(&["gfxHeight"], NativeKind::GfxHeight);
@@ -299,6 +323,9 @@ pub fn install(globals: &Env) {
     define(&["copyFile", "cp"], NativeKind::CopyFile);
     define(&["exePath", "executablePath"], NativeKind::ExePath);
     define(&["scriptPath", "sourcePath"], NativeKind::ScriptPath);
+    define(&["pid"], NativeKind::Pid);
+    define(&["platform"], NativeKind::Platform);
+    define(&["memoryUsage"], NativeKind::MemoryUsage);
 
     define(&["uiWindow"], NativeKind::UiWindow);
     define(&["uiLabel"], NativeKind::UiLabel);
@@ -1098,14 +1125,49 @@ pub fn call(
                 .map(Value::string)
                 .map_err(|problem| error(format!("cannot read '{}': {}", path, problem)))
         }
+        ReadBytes => {
+            exact(name, &args, 1)?;
+            let path = string_arg(name, &args, 0)?;
+            let bytes = fs::read(&path)
+                .map_err(|problem| error(format!("cannot read '{}': {}", path, problem)))?;
+            Ok(Value::list(
+                bytes.into_iter().map(|byte| Value::Number(byte as f64)).collect(),
+            ))
+        }
         WriteFile => {
             exact(name, &args, 2)?;
             let path = string_arg(name, &args, 0)?;
-            let content = match &args[1] {
-                Value::String(text) => (**text).clone(),
-                other => format_value(other),
+            // A list of numbers 0-255 writes raw bytes (binary files); a
+            // string is written as UTF-8 text.
+            let bytes: Vec<u8> = match &args[1] {
+                Value::String(text) => text.as_bytes().to_vec(),
+                Value::List(list) => {
+                    let list = list.borrow();
+                    let mut bytes = Vec::with_capacity(list.len());
+                    for (index, value) in list.iter().enumerate() {
+                        match value {
+                            Value::Number(number)
+                                if number.is_finite()
+                                    && number.fract() == 0.0
+                                    && (0.0..=255.0).contains(number) =>
+                            {
+                                bytes.push(*number as u8)
+                            }
+                            other => {
+                                return Err(error(format!(
+                                    "'{}' expects byte {} to be an integer from 0 to 255, got {}",
+                                    name,
+                                    index,
+                                    format_value(other)
+                                )))
+                            }
+                        }
+                    }
+                    bytes
+                }
+                other => format_value(other).into_bytes(),
             };
-            fs::write(&path, content)
+            fs::write(&path, bytes)
                 .map(|_| Value::Nil)
                 .map_err(|problem| error(format!("cannot write '{}': {}", path, problem)))
         }
@@ -1275,6 +1337,15 @@ pub fn call(
             }
             http_request(name, &args)
         }
+        HttpListen => http_listen(name, &args),
+        HttpAccept => http_accept(name, &args),
+        HttpRespond => http_respond(name, &args),
+        HttpClose => http_close(name, &args),
+        HttpUpgrade => http_upgrade(name, &args),
+        WsConnect => ws_connect(interp, name, &args),
+        WsSend => ws_send(interp, name, &args),
+        WsReceive => ws_receive(interp, name, &args),
+        WsClose => ws_close(interp, name, &args),
         GfxCreate => {
             if args.len() < 2 || args.len() > 3 {
                 return Err(error(format!(
@@ -1441,6 +1512,27 @@ pub fn call(
                 .as_ref()
                 .map(|path| Value::string(path.clone()))
                 .unwrap_or(Value::Nil))
+        }
+        Pid => {
+            exact(name, &args, 0)?;
+            Ok(Value::Number(std::process::id() as f64))
+        }
+        Platform => {
+            exact(name, &args, 0)?;
+            Ok(Value::string(std::env::consts::OS))
+        }
+        MemoryUsage => {
+            exact(name, &args, 0)?;
+            let (rss, private, peak) = process_memory();
+            let mut map = crate::value::MapData::new();
+            let entry = |value: Option<f64>| match value {
+                Some(number) => Value::Number(number),
+                None => Value::Nil,
+            };
+            map.set("rss".to_string(), entry(rss));
+            map.set("private".to_string(), entry(private));
+            map.set("peak".to_string(), entry(peak));
+            Ok(Value::map(map))
         }
         UiWindow => {
             exact(name, &args, 3)?;
@@ -2235,11 +2327,12 @@ fn error(message: impl Into<String>) -> GoonError {
 fn required_permissions(kind: NativeKind) -> u32 {
     use NativeKind::*;
     match kind {
-        ReadFile | FileExists | ReadDir | Cwd | Chdir | Import => FS_READ,
+        ReadFile | ReadBytes | FileExists | ReadDir | Cwd | Chdir | Import => FS_READ,
         WriteFile | Mkdir | MkdirAll | RemoveFile | RemoveDir | Rename => FS_WRITE,
         CopyFile => FS_READ | FS_WRITE,
         Exec => PROCESS,
-        HttpRequest => NET,
+        HttpRequest | HttpListen | HttpAccept | HttpRespond | HttpClose | HttpUpgrade | WsConnect
+        | WsSend | WsReceive | WsClose => NET,
         GetEnv | EnvVars => ENV,
         GfxSave => GFX | FS_WRITE,
         GfxCreate | GfxWidth | GfxHeight | GfxClear | GfxSet | GfxGet | GfxLine | GfxRect
@@ -2542,6 +2635,73 @@ fn write_stderr(text: &str) {
     let mut err = std::io::stderr().lock();
     let _ = err.write_all(text.as_bytes());
     let _ = err.flush();
+}
+
+// ------------------------------ Memory info --------------------------------
+
+#[cfg(windows)]
+fn process_memory() -> (Option<f64>, Option<f64>, Option<f64>) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct CountersEx {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+    }
+    #[link(name = "psapi")]
+    extern "system" {
+        fn GetProcessMemoryInfo(process: isize, counters: *mut CountersEx, size: u32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+    }
+    let mut counters = CountersEx::default();
+    counters.cb = std::mem::size_of::<CountersEx>() as u32;
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+    if ok == 0 {
+        return (None, None, None);
+    }
+    (
+        Some(counters.working_set_size as f64),
+        Some(counters.private_usage as f64),
+        Some(counters.peak_working_set_size as f64),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn process_memory() -> (Option<f64>, Option<f64>, Option<f64>) {
+    let rss = fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|text| {
+            text.split_whitespace()
+                .nth(1)
+                .and_then(|value| value.parse::<f64>().ok())
+        })
+        .map(|pages| pages * 4096.0);
+    let peak = fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find(|line| line.starts_with("VmHWM:"))
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|value| value.parse::<f64>().ok())
+        })
+        .map(|kilobytes| kilobytes * 1024.0);
+    (rss, None, peak)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn process_memory() -> (Option<f64>, Option<f64>, Option<f64>) {
+    (None, None, None)
 }
 
 fn json_parse(text: &str) -> Result<Value, String> {
@@ -3004,6 +3164,1098 @@ fn http_request(name: &str, args: &[Value]) -> Result<Value, GoonError> {
     out.set("body".to_string(), Value::string(body_text));
     out.set("headers".to_string(), Value::map(resp_headers));
     Ok(Value::map(out))
+}
+
+// ------------------------------ HTTP server --------------------------------
+//
+// The native side only handles sockets and HTTP framing. The server loop and
+// routing live in Goon (lib/server.goon), so the self-hosted engine can serve
+// requests too by forwarding these four builtins.
+
+#[derive(Default)]
+struct HttpState {
+    next_id: u64,
+    listeners: HashMap<u64, std::net::TcpListener>,
+    connections: HashMap<u64, std::net::TcpStream>,
+}
+
+thread_local! {
+    static HTTP_STATE: RefCell<HttpState> = RefCell::new(HttpState::default());
+}
+
+const HTTP_MAX_HEADER_BYTES: usize = 64 * 1024;
+const HTTP_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+struct HttpRequestData {
+    method: String,
+    target: String,
+    path: String,
+    query: String,
+    version: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+fn http_next_id() -> u64 {
+    HTTP_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.next_id += 1;
+        state.next_id
+    })
+}
+
+fn http_handle_id(name: &str, value: &Value) -> Result<u64, GoonError> {
+    match value {
+        Value::Number(number) => {
+            if number.is_finite() && number.fract() == 0.0 && *number > 0.0 {
+                Ok(*number as u64)
+            } else {
+                Err(error(format!("'{}' expects a valid server handle", name)))
+            }
+        }
+        Value::Map(map) => match map.borrow().get("_id") {
+            Some(Value::Number(number)) if *number > 0.0 => Ok(*number as u64),
+            _ => Err(error(format!(
+                "'{}' expects a handle created by httpListen or httpAccept",
+                name
+            ))),
+        },
+        other => Err(expected(name, "a server handle", other)),
+    }
+}
+
+fn http_port(name: &str, number: f64) -> Result<u16, GoonError> {
+    if !number.is_finite() || number.fract() != 0.0 || !(0.0..=65535.0).contains(&number) {
+        return Err(error(format!(
+            "'{}' expects a port between 0 and 65535, got {}",
+            name, number
+        )));
+    }
+    Ok(number as u16)
+}
+
+fn http_listen(name: &str, args: &[Value]) -> Result<Value, GoonError> {
+    if args.len() > 1 {
+        return Err(error(format!(
+            "'{}' expects 0 or 1 arguments, got {}",
+            name,
+            args.len()
+        )));
+    }
+    let mut host = "127.0.0.1".to_string();
+    let mut port: u16 = 8080;
+    match args.first() {
+        None | Some(Value::Nil) => {}
+        Some(Value::Number(number)) => port = http_port(name, *number)?,
+        Some(Value::Map(map)) => {
+            let map = map.borrow();
+            if let Some(value) = map.get("host") {
+                match value {
+                    Value::String(text) => host = (**text).clone(),
+                    other => return Err(expected(name, "a host string", other)),
+                }
+            }
+            if let Some(value) = map.get("port") {
+                match value {
+                    Value::Number(number) => port = http_port(name, *number)?,
+                    other => return Err(expected(name, "a port number", other)),
+                }
+            }
+        }
+        Some(other) => return Err(expected(name, "a port number or options map", other)),
+    }
+
+    let listener = std::net::TcpListener::bind((host.as_str(), port))
+        .map_err(|e| error(format!("'{}': cannot listen on {}:{}: {}", name, host, port, e)))?;
+    let address = listener
+        .local_addr()
+        .map_err(|e| error(format!("'{}': {}", name, e)))?;
+    let id = http_next_id();
+    HTTP_STATE.with(|state| state.borrow_mut().listeners.insert(id, listener));
+
+    let url_host = if address.ip().is_unspecified() {
+        "localhost".to_string()
+    } else {
+        match address.ip() {
+            std::net::IpAddr::V6(ip) => format!("[{}]", ip),
+            std::net::IpAddr::V4(ip) => ip.to_string(),
+        }
+    };
+    let mut result = crate::value::MapData::new();
+    result.set("_id".to_string(), Value::Number(id as f64));
+    result.set("host".to_string(), Value::string(address.ip().to_string()));
+    result.set("port".to_string(), Value::Number(address.port() as f64));
+    result.set(
+        "url".to_string(),
+        Value::string(format!("http://{}:{}/", url_host, address.port())),
+    );
+    Ok(Value::map(result))
+}
+
+fn http_accept(name: &str, args: &[Value]) -> Result<Value, GoonError> {
+    exact(name, args, 1)?;
+    let listener_id = http_handle_id(name, &args[0])?;
+    let listener = HTTP_STATE.with(|state| {
+        state
+            .borrow()
+            .listeners
+            .get(&listener_id)
+            .and_then(|listener| listener.try_clone().ok())
+    });
+    let listener = listener
+        .ok_or_else(|| error(format!("'{}': unknown or closed server handle", name)))?;
+
+    let (stream, remote) = match listener.accept() {
+        Ok(pair) => pair,
+        Err(_) => return Ok(Value::Nil),
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(30)));
+    let remote = remote.to_string();
+
+    let mut reader = std::io::BufReader::new(stream);
+    let parsed = read_http_request(&mut reader);
+    let stream = reader.into_inner();
+    let connection_id = http_next_id();
+    HTTP_STATE.with(|state| state.borrow_mut().connections.insert(connection_id, stream));
+
+    let mut result = crate::value::MapData::new();
+    result.set("_id".to_string(), Value::Number(connection_id as f64));
+    match parsed {
+        Ok(Some(request)) => {
+            result.set("method".to_string(), Value::string(request.method));
+            result.set("path".to_string(), Value::string(request.path));
+            result.set("target".to_string(), Value::string(request.target));
+            result.set("queryString".to_string(), Value::string(request.query));
+            result.set("version".to_string(), Value::string(request.version));
+            // body is lossy text; when the payload is not valid UTF-8 the
+            // exact bytes are also exposed as a list of numbers.
+            if std::str::from_utf8(&request.body).is_err() {
+                let bytes = request
+                    .body
+                    .iter()
+                    .map(|byte| Value::Number(*byte as f64))
+                    .collect();
+                result.set("bodyBytes".to_string(), Value::list(bytes));
+            }
+            result.set(
+                "body".to_string(),
+                Value::string(String::from_utf8_lossy(&request.body).into_owned()),
+            );
+            result.set("remoteAddr".to_string(), Value::string(remote));
+            let mut headers = crate::value::MapData::new();
+            for (key, value) in request.headers {
+                headers.set(key, Value::string(value));
+            }
+            result.set("headers".to_string(), Value::map(headers));
+        }
+        Ok(None) => {
+            HTTP_STATE.with(|state| state.borrow_mut().connections.remove(&connection_id));
+            return Ok(Value::Nil);
+        }
+        Err(message) => {
+            result.set("method".to_string(), Value::string(""));
+            result.set("path".to_string(), Value::string("/"));
+            result.set("error".to_string(), Value::string(message));
+        }
+    }
+    Ok(Value::map(result))
+}
+
+fn read_http_request(
+    reader: &mut std::io::BufReader<std::net::TcpStream>,
+) -> Result<Option<HttpRequestData>, String> {
+    use std::io::{BufRead, Read};
+
+    let mut request_line = String::new();
+    loop {
+        request_line.clear();
+        let read = reader
+            .read_line(&mut request_line)
+            .map_err(|e| format!("cannot read the request: {}", e))?;
+        if read == 0 {
+            return Ok(None);
+        }
+        if !request_line.trim().is_empty() {
+            break;
+        }
+    }
+
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_uppercase();
+    let target = parts.next().unwrap_or("").to_string();
+    let version = parts.next().unwrap_or("HTTP/1.0").to_string();
+    if method.is_empty() || target.is_empty() {
+        return Err("malformed request line".to_string());
+    }
+
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut header_bytes = request_line.len();
+    loop {
+        let mut line = String::new();
+        let read = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("cannot read headers: {}", e))?;
+        if read == 0 {
+            return Err("connection closed while reading headers".to_string());
+        }
+        header_bytes += read;
+        if header_bytes > HTTP_MAX_HEADER_BYTES {
+            return Err("request headers are too large".to_string());
+        }
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some((key, value)) = line.split_once(':') {
+            headers.push((key.trim().to_ascii_lowercase(), value.trim().to_string()));
+        }
+    }
+
+    let header = |wanted: &str| {
+        headers
+            .iter()
+            .find(|(key, _)| key == wanted)
+            .map(|(_, value)| value.clone())
+    };
+
+    let chunked = header("transfer-encoding")
+        .map(|value| value.to_ascii_lowercase().contains("chunked"))
+        .unwrap_or(false);
+
+    let mut body: Vec<u8> = Vec::new();
+    if chunked {
+        loop {
+            let mut line = String::new();
+            reader
+                .read_line(&mut line)
+                .map_err(|e| format!("cannot read a chunk: {}", e))?;
+            let size_text = line.trim().split(';').next().unwrap_or("0");
+            let size =
+                usize::from_str_radix(size_text, 16).map_err(|_| "invalid chunk size".to_string())?;
+            if size == 0 {
+                loop {
+                    let mut trailer = String::new();
+                    let read = reader
+                        .read_line(&mut trailer)
+                        .map_err(|e| format!("cannot read trailers: {}", e))?;
+                    if read == 0 || trailer.trim().is_empty() {
+                        break;
+                    }
+                }
+                break;
+            }
+            if size > HTTP_MAX_BODY_BYTES || body.len() + size > HTTP_MAX_BODY_BYTES {
+                return Err("request body is too large".to_string());
+            }
+            let mut chunk = vec![0u8; size];
+            reader
+                .read_exact(&mut chunk)
+                .map_err(|e| format!("cannot read the body: {}", e))?;
+            body.extend_from_slice(&chunk);
+            let mut crlf = [0u8; 2];
+            reader
+                .read_exact(&mut crlf)
+                .map_err(|e| format!("cannot read the body: {}", e))?;
+        }
+    } else if let Some(length) = header("content-length") {
+        let length: usize = length
+            .trim()
+            .parse()
+            .map_err(|_| "invalid Content-Length".to_string())?;
+        if length > HTTP_MAX_BODY_BYTES {
+            return Err("request body is too large".to_string());
+        }
+        body.resize(length, 0);
+        reader
+            .read_exact(&mut body)
+            .map_err(|e| format!("cannot read the body: {}", e))?;
+    }
+
+    // Absolute-form targets ("GET http://host/path") only keep the path.
+    let mut full_target = target.clone();
+    if let Some(scheme) = full_target.find("://") {
+        let after = full_target[scheme + 3..].to_string();
+        full_target = match after.find('/') {
+            Some(index) => after[index..].to_string(),
+            None => "/".to_string(),
+        };
+    }
+    let (path, query) = match full_target.split_once('?') {
+        Some((path, query)) => (path.to_string(), query.to_string()),
+        None => (full_target, String::new()),
+    };
+
+    Ok(Some(HttpRequestData {
+        method,
+        target,
+        path,
+        query,
+        version,
+        headers,
+        body,
+    }))
+}
+
+fn http_status_text(code: u16) -> &'static str {
+    match code {
+        100 => "Continue",
+        101 => "Switching Protocols",
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        406 => "Not Acceptable",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        410 => "Gone",
+        413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
+        418 => "I'm a teapot",
+        422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Unknown",
+    }
+}
+
+fn http_respond(name: &str, args: &[Value]) -> Result<Value, GoonError> {
+    use std::io::Write as IoWrite;
+
+    exact(name, args, 2)?;
+    let connection_id = http_handle_id(name, &args[0])?;
+    let method = match &args[0] {
+        Value::Map(map) => match map.borrow().get("method") {
+            Some(Value::String(text)) => text.to_uppercase(),
+            _ => "GET".to_string(),
+        },
+        _ => "GET".to_string(),
+    };
+    let stream = HTTP_STATE.with(|state| state.borrow_mut().connections.remove(&connection_id));
+    let mut stream = stream.ok_or_else(|| {
+        error(format!(
+            "'{}': unknown request handle (was it already answered?)",
+            name
+        ))
+    })?;
+
+    let mut status = 200i64;
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut body = String::new();
+    match &args[1] {
+        Value::Nil => {
+            status = 404;
+            body = "Not Found".to_string();
+        }
+        Value::String(text) => body = (**text).clone(),
+        Value::Map(map) => {
+            let map = map.borrow();
+            if let Some(value) = map.get("status") {
+                let code = number_value(name, value)?;
+                if !code.is_finite() {
+                    return Err(error(format!("'{}' expects a finite status", name)));
+                }
+                status = code.round() as i64;
+            }
+            if let Some(Value::Map(extra)) = map.get("headers") {
+                for (key, value) in extra.borrow().entries() {
+                    headers.push((key.clone(), format_value(value)));
+                }
+            }
+            if let Some(value) = map.get("body") {
+                body = match value {
+                    Value::String(text) => (**text).clone(),
+                    Value::Nil => String::new(),
+                    other => json_stringify(other, false),
+                };
+            }
+        }
+        other => body = format_value(other),
+    }
+    let code = status.clamp(100, 599) as u16;
+
+    let has_header = |wanted: &str| {
+        headers
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case(wanted))
+    };
+    let no_body = method == "HEAD" || code == 204 || code == 304;
+    let mut head = format!("HTTP/1.1 {} {}\r\n", code, http_status_text(code));
+    if !has_header("content-type") && !body.is_empty() {
+        head.push_str("Content-Type: text/plain; charset=utf-8\r\n");
+    }
+    for (key, value) in &headers {
+        if key.eq_ignore_ascii_case("content-length")
+            || key.eq_ignore_ascii_case("connection")
+            || key.eq_ignore_ascii_case("transfer-encoding")
+        {
+            continue;
+        }
+        let clean_key = key.replace('\r', " ").replace('\n', " ");
+        let clean_value = value.replace('\r', " ").replace('\n', " ");
+        head.push_str(&format!("{}: {}\r\n", clean_key, clean_value));
+    }
+    if code != 204 && code != 304 {
+        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    head.push_str("Connection: close\r\n\r\n");
+
+    stream
+        .write_all(head.as_bytes())
+        .and_then(|_| {
+            if no_body {
+                Ok(())
+            } else {
+                stream.write_all(body.as_bytes())
+            }
+        })
+        .and_then(|_| stream.flush())
+        .map_err(|e| error(format!("'{}': cannot write the response: {}", name, e)))?;
+    Ok(Value::Nil)
+}
+
+fn http_close(name: &str, args: &[Value]) -> Result<Value, GoonError> {
+    exact(name, args, 1)?;
+    let listener_id = http_handle_id(name, &args[0])?;
+    HTTP_STATE.with(|state| state.borrow_mut().listeners.remove(&listener_id));
+    Ok(Value::Nil)
+}
+
+// ------------------------------ WebSockets ---------------------------------
+//
+// RFC 6455 client and server upgrades, without dependencies: the handshake
+// uses a small SHA-1 and base64, and frames are masked as the spec requires.
+
+struct WsConnection {
+    stream: std::net::TcpStream,
+    // Clients mask the frames they send, servers do not.
+    mask_frames: bool,
+}
+
+#[derive(Default)]
+struct WsState {
+    next_id: u64,
+    connections: HashMap<u64, WsConnection>,
+}
+
+thread_local! {
+    static WS_STATE: RefCell<WsState> = RefCell::new(WsState::default());
+}
+
+const WS_MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+fn ws_next_id() -> u64 {
+    WS_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.next_id += 1;
+        state.next_id
+    })
+}
+
+fn ws_handle_id(name: &str, value: &Value) -> Result<u64, GoonError> {
+    match value {
+        Value::Number(number)
+            if number.is_finite() && number.fract() == 0.0 && *number > 0.0 =>
+        {
+            Ok(*number as u64)
+        }
+        Value::Map(map) => match map.borrow().get("_id") {
+            Some(Value::Number(number)) if *number > 0.0 => Ok(*number as u64),
+            _ => Err(error(format!(
+                "'{}' expects a handle created by wsConnect or httpUpgrade",
+                name
+            ))),
+        },
+        other => Err(expected(name, "a websocket handle", other)),
+    }
+}
+
+fn ws_random_bytes(interp: &mut Interpreter, count: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(count);
+    for _ in 0..count {
+        bytes.push((interp.next_random() * 256.0).floor() as u8);
+    }
+    bytes
+}
+
+fn ws_mask(interp: &mut Interpreter) -> [u8; 4] {
+    let bytes = ws_random_bytes(interp, 4);
+    [bytes[0], bytes[1], bytes[2], bytes[3]]
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut result = String::new();
+    for chunk in data.chunks(3) {
+        let first = chunk[0] as u32;
+        let second = chunk.get(1).copied().unwrap_or(0) as u32;
+        let third = chunk.get(2).copied().unwrap_or(0) as u32;
+        let bits = (first << 16) | (second << 8) | third;
+        result.push(TABLE[(bits >> 18) as usize & 63] as char);
+        result.push(TABLE[(bits >> 12) as usize & 63] as char);
+        if chunk.len() > 1 {
+            result.push(TABLE[(bits >> 6) as usize & 63] as char);
+        } else {
+            result.push('=');
+        }
+        if chunk.len() > 2 {
+            result.push(TABLE[bits as usize & 63] as char);
+        } else {
+            result.push('=');
+        }
+    }
+    result
+}
+
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut state: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0];
+    let bit_len = (data.len() as u64) * 8;
+    let mut message = data.to_vec();
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in message.chunks_exact(64) {
+        let mut words = [0u32; 80];
+        for index in 0..16 {
+            words[index] = u32::from_be_bytes([
+                chunk[index * 4],
+                chunk[index * 4 + 1],
+                chunk[index * 4 + 2],
+                chunk[index * 4 + 3],
+            ]);
+        }
+        for index in 16..80 {
+            words[index] = (words[index - 3]
+                ^ words[index - 8]
+                ^ words[index - 14]
+                ^ words[index - 16])
+                .rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) =
+            (state[0], state[1], state[2], state[3], state[4]);
+        for index in 0..80 {
+            let (f, k) = match index {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
+                _ => (b ^ c ^ d, 0xCA62_C1D6),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(words[index]);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+    }
+    let mut digest = [0u8; 20];
+    for (index, word) in state.iter().enumerate() {
+        digest[index * 4..index * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    digest
+}
+
+fn ws_write_frame(
+    stream: &mut std::net::TcpStream,
+    opcode: u8,
+    payload: &[u8],
+    mask: Option<[u8; 4]>,
+) -> std::io::Result<()> {
+    use std::io::Write as IoWrite;
+    let mut frame = Vec::with_capacity(payload.len() + 14);
+    frame.push(0x80 | opcode);
+    let length = payload.len();
+    let mask_bit = if mask.is_some() { 0x80 } else { 0 };
+    if length < 126 {
+        frame.push(mask_bit | length as u8);
+    } else if length <= u16::MAX as usize {
+        frame.push(mask_bit | 126);
+        frame.extend_from_slice(&(length as u16).to_be_bytes());
+    } else {
+        frame.push(mask_bit | 127);
+        frame.extend_from_slice(&(length as u64).to_be_bytes());
+    }
+    match mask {
+        Some(mask) => {
+            frame.extend_from_slice(&mask);
+            for (index, byte) in payload.iter().enumerate() {
+                frame.push(byte ^ mask[index % 4]);
+            }
+        }
+        None => frame.extend_from_slice(payload),
+    }
+    stream.write_all(&frame)?;
+    stream.flush()
+}
+
+struct WsFrame {
+    fin: bool,
+    opcode: u8,
+    payload: Vec<u8>,
+}
+
+fn ws_read_frame(stream: &mut std::net::TcpStream) -> std::io::Result<Option<WsFrame>> {
+    use std::io::Read;
+    let mut head = [0u8; 2];
+    match stream.read_exact(&mut head) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let fin = head[0] & 0x80 != 0;
+    let opcode = head[0] & 0x0f;
+    let masked = head[1] & 0x80 != 0;
+    let mut length = (head[1] & 0x7f) as usize;
+    if length == 126 {
+        let mut extended = [0u8; 2];
+        stream.read_exact(&mut extended)?;
+        length = u16::from_be_bytes(extended) as usize;
+    } else if length == 127 {
+        let mut extended = [0u8; 8];
+        stream.read_exact(&mut extended)?;
+        let value = u64::from_be_bytes(extended);
+        if value > WS_MAX_FRAME_BYTES as u64 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "websocket frame is too large",
+            ));
+        }
+        length = value as usize;
+    }
+    if length > WS_MAX_FRAME_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "websocket frame is too large",
+        ));
+    }
+    let mut mask = [0u8; 4];
+    if masked {
+        stream.read_exact(&mut mask)?;
+    }
+    let mut payload = vec![0u8; length];
+    stream.read_exact(&mut payload)?;
+    if masked {
+        for (index, byte) in payload.iter_mut().enumerate() {
+            *byte ^= mask[index % 4];
+        }
+    }
+    Ok(Some(WsFrame {
+        fin,
+        opcode,
+        payload,
+    }))
+}
+
+fn ws_message_value(opcode: u8, payload: Vec<u8>) -> Value {
+    let mut result = crate::value::MapData::new();
+    result.set(
+        "type".to_string(),
+        Value::string(if opcode == 0x2 { "binary" } else { "text" }),
+    );
+    result.set(
+        "text".to_string(),
+        Value::string(String::from_utf8_lossy(&payload).into_owned()),
+    );
+    result.set("bytes".to_string(), Value::Number(payload.len() as f64));
+    Value::map(result)
+}
+
+fn read_until_headers(stream: &mut std::net::TcpStream) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        stream.read_exact(&mut byte)?;
+        data.push(byte[0]);
+        if data.len() > 64 * 1024 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "handshake response is too large",
+            ));
+        }
+        if data.len() >= 4 && &data[data.len() - 4..] == b"\r\n\r\n" {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&data).into_owned())
+}
+
+fn ws_connect(
+    interp: &mut Interpreter,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, GoonError> {
+    if args.is_empty() || args.len() > 2 {
+        return Err(error(format!(
+            "'{}' expects 1 or 2 arguments, got {}",
+            name,
+            args.len()
+        )));
+    }
+    let url = string_arg(name, args, 0)?;
+    let mut extra_headers: Vec<(String, String)> = Vec::new();
+    let mut timeout_ms = 30000u64;
+    if args.len() == 2 {
+        match &args[1] {
+            Value::Nil => {}
+            Value::Map(map) => {
+                let map = map.borrow();
+                if let Some(Value::Map(extra)) = map.get("headers") {
+                    for (key, value) in extra.borrow().entries() {
+                        extra_headers.push((key.clone(), format_value(value)));
+                    }
+                }
+                if let Some(value) = map.get("timeout") {
+                    timeout_ms = number_value(name, value)?.max(0.0) as u64;
+                }
+            }
+            other => return Err(expected(name, "an options map", other)),
+        }
+    }
+
+    let lower_url = url.to_ascii_lowercase();
+    if lower_url.starts_with("wss://") {
+        return Err(error(format!("'{}': wss:// is not supported", name))
+            .with_hint("the runtime has no TLS; use ws:// or a local proxy"));
+    }
+    if !lower_url.starts_with("ws://") {
+        return Err(error(format!("'{}': URL must start with ws://", name)));
+    }
+    let rest = &url[5..];
+    let (authority, path) = match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() {
+        return Err(error(format!("'{}': the URL has no host", name)));
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port_text)) => match port_text.parse::<u16>() {
+            Ok(port) => (host.to_string(), port),
+            Err(_) => (authority.to_string(), 80),
+        },
+        None => (authority.to_string(), 80),
+    };
+    let connect_host = if host.starts_with('[') && host.ends_with(']') {
+        host[1..host.len() - 1].to_string()
+    } else {
+        host.clone()
+    };
+
+    let mut stream = std::net::TcpStream::connect((connect_host.as_str(), port))
+        .map_err(|e| error(format!("'{}': cannot connect to {}:{}: {}", name, host, port, e)))?;
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(timeout_ms)));
+
+    let key = base64_encode(&ws_random_bytes(interp, 16));
+    let mut request = format!(
+        "GET {} HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\n",
+        path, authority, key
+    );
+    for (header_name, value) in &extra_headers {
+        request.push_str(&format!("{}: {}\r\n", header_name, value));
+    }
+    request.push_str("\r\n");
+    use std::io::Write as IoWrite;
+    stream
+        .write_all(request.as_bytes())
+        .and_then(|_| stream.flush())
+        .map_err(|e| error(format!("'{}': cannot send the handshake: {}", name, e)))?;
+
+    let response = read_until_headers(&mut stream)
+        .map_err(|e| error(format!("'{}': cannot read the handshake: {}", name, e)))?;
+    let mut lines = response.split("\r\n");
+    let status_line = lines.next().unwrap_or("");
+    if !status_line.contains(" 101") {
+        return Err(error(format!(
+            "'{}': the server refused the upgrade: {}",
+            name,
+            status_line.trim()
+        )));
+    }
+    let mut accept = String::new();
+    for line in lines {
+        if let Some((header_name, value)) = line.split_once(':') {
+            if header_name.trim().eq_ignore_ascii_case("sec-websocket-accept") {
+                accept = value.trim().to_string();
+            }
+        }
+    }
+    let expected_accept = base64_encode(&sha1(format!("{}{}", key, WS_GUID).as_bytes()));
+    if accept != expected_accept {
+        return Err(error(format!(
+            "'{}': invalid Sec-WebSocket-Accept in the handshake",
+            name
+        )));
+    }
+
+    let _ = stream.set_read_timeout(None);
+    let id = ws_next_id();
+    WS_STATE.with(|state| {
+        state.borrow_mut().connections.insert(
+            id,
+            WsConnection {
+                stream,
+                mask_frames: true,
+            },
+        );
+    });
+
+    let mut result = crate::value::MapData::new();
+    result.set("_id".to_string(), Value::Number(id as f64));
+    result.set("url".to_string(), Value::string(url));
+    Ok(Value::map(result))
+}
+
+fn http_upgrade(name: &str, args: &[Value]) -> Result<Value, GoonError> {
+    exact(name, args, 1)?;
+    let map = map_arg(name, args, 0)?;
+    let connection_id = http_handle_id(name, &args[0])?;
+    let header = |wanted: &str| -> Option<String> {
+        match map.borrow().get("headers") {
+            Some(Value::Map(headers)) => match headers.borrow().get(wanted) {
+                Some(Value::String(text)) => Some((**text).clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let upgrade = header("upgrade").unwrap_or_default();
+    if !upgrade.to_ascii_lowercase().contains("websocket") {
+        return Err(error(format!(
+            "'{}': the request is not a websocket upgrade",
+            name
+        )));
+    }
+    let connection = header("connection").unwrap_or_default();
+    if !connection.to_ascii_lowercase().contains("upgrade") {
+        return Err(error(format!(
+            "'{}': the request is missing 'Connection: Upgrade'",
+            name
+        )));
+    }
+    let key = header("sec-websocket-key")
+        .ok_or_else(|| error(format!("'{}': missing Sec-WebSocket-Key", name)))?;
+    let accept = base64_encode(&sha1(format!("{}{}", key.trim(), WS_GUID).as_bytes()));
+
+    let mut stream = HTTP_STATE
+        .with(|state| state.borrow_mut().connections.remove(&connection_id))
+        .ok_or_else(|| error(format!("'{}': unknown or already answered request", name)))?;
+    use std::io::Write as IoWrite;
+    let response = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+        accept
+    );
+    stream
+        .write_all(response.as_bytes())
+        .and_then(|_| stream.flush())
+        .map_err(|e| error(format!("'{}': cannot complete the upgrade: {}", name, e)))?;
+    let _ = stream.set_read_timeout(None);
+
+    let id = ws_next_id();
+    WS_STATE.with(|state| {
+        state.borrow_mut().connections.insert(
+            id,
+            WsConnection {
+                stream,
+                mask_frames: false,
+            },
+        );
+    });
+    map.borrow_mut()
+        .set("upgraded".to_string(), Value::Bool(true));
+
+    let mut result = crate::value::MapData::new();
+    result.set("_id".to_string(), Value::Number(id as f64));
+    result.set("url".to_string(), Value::string(""));
+    Ok(Value::map(result))
+}
+
+fn ws_send(
+    interp: &mut Interpreter,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, GoonError> {
+    exact(name, args, 2)?;
+    let id = ws_handle_id(name, &args[0])?;
+    let payload = match &args[1] {
+        Value::String(text) => (**text).clone(),
+        other => json_stringify(other, false),
+    };
+    let mask_frames = WS_STATE
+        .with(|state| state.borrow().connections.get(&id).map(|conn| conn.mask_frames))
+        .ok_or_else(|| error(format!("'{}': unknown or closed websocket", name)))?;
+    let mask = if mask_frames {
+        Some(ws_mask(interp))
+    } else {
+        None
+    };
+    WS_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let conn = state
+            .connections
+            .get_mut(&id)
+            .ok_or_else(|| error(format!("'{}': unknown or closed websocket", name)))?;
+        ws_write_frame(&mut conn.stream, 0x1, payload.as_bytes(), mask)
+            .map_err(|e| error(format!("'{}': cannot send: {}", name, e)))
+    })?;
+    Ok(Value::Nil)
+}
+
+fn ws_receive(
+    interp: &mut Interpreter,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, GoonError> {
+    exact(name, args, 1)?;
+    let id = ws_handle_id(name, &args[0])?;
+    let mask_frames = WS_STATE
+        .with(|state| state.borrow().connections.get(&id).map(|conn| conn.mask_frames))
+        .ok_or_else(|| error(format!("'{}': unknown or closed websocket", name)))?;
+    let mut fragments: Vec<u8> = Vec::new();
+    let mut fragment_opcode = 0u8;
+    loop {
+        let frame = WS_STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            let conn = state
+                .connections
+                .get_mut(&id)
+                .ok_or_else(|| error(format!("'{}': unknown or closed websocket", name)))?;
+            ws_read_frame(&mut conn.stream)
+                .map_err(|e| error(format!("'{}': cannot receive: {}", name, e)))
+        })?;
+        let frame = match frame {
+            Some(frame) => frame,
+            None => {
+                WS_STATE.with(|state| state.borrow_mut().connections.remove(&id));
+                let mut result = crate::value::MapData::new();
+                result.set("type".to_string(), Value::string("close"));
+                result.set("code".to_string(), Value::Number(1006.0));
+                result.set("reason".to_string(), Value::string(""));
+                return Ok(Value::map(result));
+            }
+        };
+        match frame.opcode {
+            0x9 => {
+                let mask = if mask_frames {
+                    Some(ws_mask(interp))
+                } else {
+                    None
+                };
+                let payload = frame.payload;
+                WS_STATE.with(|state| {
+                    let mut state = state.borrow_mut();
+                    if let Some(conn) = state.connections.get_mut(&id) {
+                        let _ = ws_write_frame(&mut conn.stream, 0xA, &payload, mask);
+                    }
+                });
+            }
+            0xA => {}
+            0x8 => {
+                let code = if frame.payload.len() >= 2 {
+                    u16::from_be_bytes([frame.payload[0], frame.payload[1]])
+                } else {
+                    1005
+                };
+                let reason = if frame.payload.len() > 2 {
+                    String::from_utf8_lossy(&frame.payload[2..]).into_owned()
+                } else {
+                    String::new()
+                };
+                // Echo a valid code only: 1005/1006/1015 are reserved and must
+                // never appear in a frame on the wire.
+                let echo: Vec<u8> = if matches!(code, 1000..=1003 | 1007..=1011 | 3000..=4999) {
+                    code.to_be_bytes().to_vec()
+                } else {
+                    Vec::new()
+                };
+                let mask = if mask_frames {
+                    Some(ws_mask(interp))
+                } else {
+                    None
+                };
+                WS_STATE.with(|state| {
+                    let mut state = state.borrow_mut();
+                    if let Some(conn) = state.connections.get_mut(&id) {
+                        let _ = ws_write_frame(&mut conn.stream, 0x8, &echo, mask);
+                    }
+                    state.connections.remove(&id);
+                });
+                let mut result = crate::value::MapData::new();
+                result.set("type".to_string(), Value::string("close"));
+                result.set("code".to_string(), Value::Number(code as f64));
+                result.set("reason".to_string(), Value::string(reason));
+                return Ok(Value::map(result));
+            }
+            0x1 | 0x2 => {
+                if frame.fin {
+                    return Ok(ws_message_value(frame.opcode, frame.payload));
+                }
+                fragments = frame.payload;
+                fragment_opcode = frame.opcode;
+            }
+            0x0 => {
+                fragments.extend_from_slice(&frame.payload);
+                if frame.fin {
+                    return Ok(ws_message_value(fragment_opcode, fragments));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn ws_close(
+    interp: &mut Interpreter,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, GoonError> {
+    exact(name, args, 1)?;
+    let id = ws_handle_id(name, &args[0])?;
+    let mask_frames = WS_STATE
+        .with(|state| state.borrow().connections.get(&id).map(|conn| conn.mask_frames))
+        .unwrap_or(false);
+    let mask = if mask_frames {
+        Some(ws_mask(interp))
+    } else {
+        None
+    };
+    WS_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        if let Some(mut conn) = state.connections.remove(&id) {
+            let _ = ws_write_frame(&mut conn.stream, 0x8, &1000u16.to_be_bytes(), mask);
+            let _ = conn.stream.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    Ok(Value::Nil)
 }
 
 fn canvas_arg(

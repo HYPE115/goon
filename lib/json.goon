@@ -1,0 +1,296 @@
+// JSON parsing and serialization.
+//
+//   let json = import("json");
+//   let value = json.parse("{\"a\": [1, 2]}");
+//   print(json.stringify(value));
+//
+//   let safe = json.parseSafe("{bad}");
+//   if (not safe.ok) { print(safe.error); }
+//
+// parse raises on invalid input, parseSafe returns {ok, value} or
+// {ok: false, error}. The parser is written in GOON so it behaves the same
+// on the native and self-hosted engines.
+
+function _skip(state) {
+  while (state.pos < len(state.text)) {
+    let ch = state.text[state.pos];
+    if (ch == " " or ch == "\t" or ch == "\n" or ch == "\r") {
+      state.pos += 1;
+    } else {
+      break;
+    }
+  }
+}
+
+function _fail(state, message) {
+  return {ok: false, error: "json: " + message + " at position " + str(state.pos)};
+}
+
+function _literal(state, word, value) {
+  if (slice(state.text, state.pos, state.pos + len(word)) != word) {
+    return _fail(state, "expected " + word);
+  }
+  state.pos += len(word);
+  return {ok: true, value: value};
+}
+
+function _hex4(state) {
+  let value = 0;
+  for i in range(0, 4) {
+    if (state.pos >= len(state.text)) {
+      return -1;
+    }
+    let digit = indexOf("0123456789abcdef", lower(state.text[state.pos]));
+    if (digit < 0) {
+      return -1;
+    }
+    value = value * 16 + digit;
+    state.pos += 1;
+  }
+  return value;
+}
+
+function _unicodeEscape(state) {
+  let code = _hex4(state);
+  if (code < 0) {
+    return "?";
+  }
+  if (code >= 55296 and code <= 56319 and state.pos + 1 < len(state.text)) {
+    if (state.text[state.pos] == "\\" and state.text[state.pos + 1] == "u") {
+      let saved = state.pos;
+      state.pos += 2;
+      let low = _hex4(state);
+      if (low >= 56320 and low <= 57343) {
+        return chr(65536 + (code - 55296) * 1024 + (low - 56320));
+      }
+      state.pos = saved;
+    }
+  }
+  return chr(code);
+}
+
+function _parseString(state) {
+  state.pos += 1;
+  let result = "";
+  while (state.pos < len(state.text)) {
+    let ch = state.text[state.pos];
+    if (ch == "\"") {
+      state.pos += 1;
+      return {ok: true, value: result};
+    }
+    if (ch == "\\") {
+      state.pos += 1;
+      if (state.pos >= len(state.text)) {
+        break;
+      }
+      let code = state.text[state.pos];
+      state.pos += 1;
+      if (code == "n") {
+        result += "\n";
+      } else if (code == "t") {
+        result += "\t";
+      } else if (code == "r") {
+        result += "\r";
+      } else if (code == "b") {
+        result += chr(8);
+      } else if (code == "f") {
+        result += chr(12);
+      } else if (code == "u") {
+        result += _unicodeEscape(state);
+      } else {
+        result += code;
+      }
+    } else {
+      result += ch;
+      state.pos += 1;
+    }
+  }
+  return _fail(state, "unterminated string");
+}
+
+function _digits(state) {
+  let start = state.pos;
+  while (
+    state.pos < len(state.text) and
+    state.text[state.pos] >= "0" and
+    state.text[state.pos] <= "9"
+  ) {
+    state.pos += 1;
+  }
+  return state.pos - start;
+}
+
+function _parseNumber(state) {
+  let start = state.pos;
+  if (state.text[state.pos] == "-") {
+    state.pos += 1;
+  }
+  if (_digits(state) == 0) {
+    return _fail(state, "invalid number");
+  }
+  if (state.pos < len(state.text) and state.text[state.pos] == ".") {
+    state.pos += 1;
+    if (_digits(state) == 0) {
+      return _fail(state, "invalid number");
+    }
+  }
+  if (state.pos < len(state.text) and (state.text[state.pos] == "e" or state.text[state.pos] == "E")) {
+    state.pos += 1;
+    if (state.pos < len(state.text) and (state.text[state.pos] == "+" or state.text[state.pos] == "-")) {
+      state.pos += 1;
+    }
+    if (_digits(state) == 0) {
+      return _fail(state, "invalid number");
+    }
+  }
+  return {ok: true, value: num(slice(state.text, start, state.pos))};
+}
+
+function _parseArray(state) {
+  state.pos += 1;
+  let items = [];
+  _skip(state);
+  if (state.pos < len(state.text) and state.text[state.pos] == "]") {
+    state.pos += 1;
+    return {ok: true, value: items};
+  }
+  while (true) {
+    let item = _parseValue(state);
+    if (not item.ok) {
+      return item;
+    }
+    push(items, item.value);
+    _skip(state);
+    if (state.pos >= len(state.text)) {
+      return _fail(state, "unterminated array");
+    }
+    let ch = state.text[state.pos];
+    state.pos += 1;
+    if (ch == "]") {
+      return {ok: true, value: items};
+    }
+    if (ch != ",") {
+      return _fail(state, "expected ',' or ']'");
+    }
+  }
+}
+
+function _parseObject(state) {
+  state.pos += 1;
+  let result = {};
+  _skip(state);
+  if (state.pos < len(state.text) and state.text[state.pos] == "}") {
+    state.pos += 1;
+    return {ok: true, value: result};
+  }
+  while (true) {
+    _skip(state);
+    if (state.pos >= len(state.text) or state.text[state.pos] != "\"") {
+      return _fail(state, "expected a string key");
+    }
+    let key = _parseString(state);
+    if (not key.ok) {
+      return key;
+    }
+    _skip(state);
+    if (state.pos >= len(state.text) or state.text[state.pos] != ":") {
+      return _fail(state, "expected ':'");
+    }
+    state.pos += 1;
+    let value = _parseValue(state);
+    if (not value.ok) {
+      return value;
+    }
+    result[key.value] = value.value;
+    _skip(state);
+    if (state.pos >= len(state.text)) {
+      return _fail(state, "unterminated object");
+    }
+    let ch = state.text[state.pos];
+    state.pos += 1;
+    if (ch == "}") {
+      return {ok: true, value: result};
+    }
+    if (ch != ",") {
+      return _fail(state, "expected ',' or '}'");
+    }
+  }
+}
+
+function _parseValue(state) {
+  _skip(state);
+  if (state.pos >= len(state.text)) {
+    return _fail(state, "unexpected end of input");
+  }
+  let ch = state.text[state.pos];
+  if (ch == "{") {
+    return _parseObject(state);
+  }
+  if (ch == "[") {
+    return _parseArray(state);
+  }
+  if (ch == "\"") {
+    return _parseString(state);
+  }
+  if (ch == "t") {
+    return _literal(state, "true", true);
+  }
+  if (ch == "f") {
+    return _literal(state, "false", false);
+  }
+  if (ch == "n") {
+    return _literal(state, "null", nil);
+  }
+  if (ch == "-" or (ch >= "0" and ch <= "9")) {
+    return _parseNumber(state);
+  }
+  return _fail(state, "unexpected character '" + ch + "'");
+}
+
+// Parse JSON text. Returns {ok: true, value} or {ok: false, error}.
+function parseSafe(text) {
+  let state = {text: text, pos: 0};
+  let result = _parseValue(state);
+  if (not result.ok) {
+    return result;
+  }
+  _skip(state);
+  if (state.pos != len(text)) {
+    return _fail(state, "trailing characters");
+  }
+  return result;
+}
+
+// Parse JSON text, raising an error when it is invalid.
+function parse(text) {
+  let result = parseSafe(text);
+  if (not result.ok) {
+    error(result.error);
+  }
+  return result.value;
+}
+
+// Serialize a value to JSON.
+function stringify(value) {
+  return jsonStringify(value);
+}
+
+// Deep copy of lists and maps (functions and other values are returned as-is).
+function clone(value) {
+  let kind = type(value);
+  if (kind == "list") {
+    let items = [];
+    for item in value {
+      push(items, clone(item));
+    }
+    return items;
+  }
+  if (kind == "map") {
+    let result = {};
+    for key in keys(value) {
+      result[key] = clone(value[key]);
+    }
+    return result;
+  }
+  return value;
+}

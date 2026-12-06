@@ -1,0 +1,592 @@
+// YAML parsing and writing in pure GOON (a practical subset).
+//
+//   let yaml = import("yaml");
+//
+//   let config = yaml.parseYaml(readFile("config.yaml"));
+//   print(config.server.port);
+//
+//   print(yaml.toYaml({name: "demo", tags: ["a", "b"]}));
+//
+// Supported: comments, block mappings and sequences (nested by
+// indentation), flow collections ([1, 2], {a: 1}), quoted and plain
+// scalars, numbers, booleans, null, and | / > block scalars. Anchors,
+// aliases, tags and multiple documents are not supported. Map keys are
+// strings; sequences keep their order.
+
+let _digits = "0123456789";
+
+function _isDigit(character) {
+  return contains(_digits, character);
+}
+
+function _hexValue(text) {
+  let value = 0;
+  for i in range(0, len(text)) {
+    let digit = indexOf("0123456789abcdef", lower(text[i]));
+    if (digit < 0) {
+      error("yaml: invalid unicode escape");
+    }
+    value = value * 16 + digit;
+  }
+  return value;
+}
+
+function _skipFlowSpace(text, index) {
+  let i = index;
+  while (i < len(text) and (text[i] == " " or text[i] == "\t" or text[i] == "\n" or text[i] == "\r")) {
+    i += 1;
+  }
+  return i;
+}
+
+// Cuts a trailing comment, but only when # follows whitespace and is
+// outside quotes.
+function _stripComment(line) {
+  let quote = nil;
+  let i = 0;
+  while (i < len(line)) {
+    let character = line[i];
+    if (quote == nil) {
+      if (character == "#" and (i == 0 or line[i - 1] == " " or line[i - 1] == "\t")) {
+        return slice(line, 0, i);
+      }
+      if (character == "\"" or character == "'") {
+        quote = character;
+      }
+    } else if (character == quote) {
+      if (quote == "'" and i + 1 < len(line) and line[i + 1] == "'") {
+        i += 1;
+      } else {
+        quote = nil;
+      }
+    } else if (character == "\\" and quote == "\"") {
+      i += 1;
+    }
+    i += 1;
+  }
+  return line;
+}
+
+function _indentOf(line) {
+  let i = 0;
+  while (i < len(line) and line[i] == " ") {
+    i += 1;
+  }
+  if (i < len(line) and line[i] == "\t") {
+    error("yaml: tabs cannot be used for indentation");
+  }
+  return i;
+}
+
+// Index of the colon that separates a block mapping key from its value,
+// ignoring quoted text and flow collections. Returns -1 when there is none.
+function _mappingSeparator(text) {
+  let quote = nil;
+  let depth = 0;
+  let i = 0;
+  while (i < len(text)) {
+    let character = text[i];
+    if (quote == nil) {
+      if (character == "\"" or character == "'") {
+        quote = character;
+      } else if (character == "[" or character == "{") {
+        depth += 1;
+      } else if (character == "]" or character == "}") {
+        depth -= 1;
+      } else if (character == ":" and depth == 0 and (i + 1 == len(text) or text[i + 1] == " ")) {
+        return i;
+      }
+    } else if (character == quote) {
+      quote = nil;
+    } else if (character == "\\" and quote == "\"") {
+      i += 1;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function _isSequenceLine(text) {
+  return text == "-" or startsWith(text, "- ");
+}
+
+// Expands "- key: value" and "- - item" into a dash line plus an indented
+// line, so the block parser only ever sees one construct per line.
+function _normalizeLines(lines) {
+  let result = [];
+  for line in lines {
+    let current = line;
+    while (true) {
+      let text = current.text;
+      if (not _isSequenceLine(text)) {
+        break;
+      }
+      let rest = "";
+      if (text != "-") {
+        rest = trim(slice(text, 1, len(text)));
+      }
+      if (len(rest) == 0) {
+        break;
+      }
+      if (not (_isSequenceLine(rest) or _mappingSeparator(rest) >= 0)) {
+        break;
+      }
+      push(result, {indent: current.indent, text: "-", blanks: current.blanks});
+      current = {indent: current.indent + 2, text: rest, blanks: 0};
+    }
+    push(result, current);
+  }
+  return result;
+}
+
+// Turns the document into {indent, text, blanks} records, dropping
+// comments and document markers. Blank lines are attached to the next
+// record so block scalars can keep them.
+function _yamlLines(text) {
+  let raw = split(text, "\n");
+  let lines = [];
+  let blanks = 0;
+  for line in raw {
+    let clean = line;
+    if (endsWith(clean, "\r")) {
+      clean = slice(clean, 0, len(clean) - 1);
+    }
+    let stripped = _stripComment(clean);
+    if (len(trim(stripped)) == 0) {
+      blanks += 1;
+      continue;
+    }
+    let content = trim(stripped);
+    if (content == "---" or content == "...") {
+      blanks = 0;
+      continue;
+    }
+    let indent = _indentOf(stripped);
+    push(lines, {
+      indent: indent,
+      text: trim(slice(stripped, indent, len(stripped))),
+      blanks: blanks,
+    });
+    blanks = 0;
+  }
+  return _normalizeLines(lines);
+}
+
+function _parseDoubleQuoted(text, index) {
+  let value = "";
+  let i = index + 1;
+  while (i < len(text)) {
+    let character = text[i];
+    if (character == "\"") {
+      return {value: value, next: i + 1};
+    }
+    if (character == "\\" and i + 1 < len(text)) {
+      let escaped = text[i + 1];
+      if (escaped == "n") {
+        value += "\n";
+        i += 2;
+      } else if (escaped == "t") {
+        value += "\t";
+        i += 2;
+      } else if (escaped == "r") {
+        value += "\r";
+        i += 2;
+      } else if (escaped == "u") {
+        value += chr(_hexValue(slice(text, i + 2, i + 6)));
+        i += 6;
+      } else {
+        value += escaped;
+        i += 2;
+      }
+    } else {
+      value += character;
+      i += 1;
+    }
+  }
+  error("yaml: unterminated double-quoted string");
+}
+
+function _parseSingleQuoted(text, index) {
+  let value = "";
+  let i = index + 1;
+  while (i < len(text)) {
+    let character = text[i];
+    if (character == "'") {
+      if (i + 1 < len(text) and text[i + 1] == "'") {
+        value += "'";
+        i += 2;
+      } else {
+        return {value: value, next: i + 1};
+      }
+    } else {
+      value += character;
+      i += 1;
+    }
+  }
+  error("yaml: unterminated single-quoted string");
+}
+
+function _isNumber(text) {
+  if (len(text) == 0) {
+    return false;
+  }
+  let i = 0;
+  if (text[0] == "+" or text[0] == "-") {
+    i = 1;
+  }
+  let whole = 0;
+  while (i < len(text) and _isDigit(text[i])) {
+    i += 1;
+    whole += 1;
+  }
+  let fraction = 0;
+  if (i < len(text) and text[i] == ".") {
+    i += 1;
+    while (i < len(text) and _isDigit(text[i])) {
+      i += 1;
+      fraction += 1;
+    }
+  }
+  if (whole == 0 and fraction == 0) {
+    return false;
+  }
+  if (i < len(text) and (text[i] == "e" or text[i] == "E")) {
+    i += 1;
+    if (i < len(text) and (text[i] == "+" or text[i] == "-")) {
+      i += 1;
+    }
+    let exponent = 0;
+    while (i < len(text) and _isDigit(text[i])) {
+      i += 1;
+      exponent += 1;
+    }
+    if (exponent == 0) {
+      return false;
+    }
+  }
+  return i == len(text);
+}
+
+function _plainScalar(text) {
+  if (len(text) == 0 or text == "null" or text == "Null" or text == "NULL" or text == "~") {
+    return nil;
+  }
+  if (text == "true" or text == "True" or text == "TRUE") {
+    return true;
+  }
+  if (text == "false" or text == "False" or text == "FALSE") {
+    return false;
+  }
+  if (_isNumber(text)) {
+    return num(text);
+  }
+  return text;
+}
+
+// Parses one flow node ([...], {...}, quoted or plain) at index.
+function _parseFlow(text, index) {
+  let i = _skipFlowSpace(text, index);
+  if (i >= len(text)) {
+    return {value: nil, next: i};
+  }
+  let character = text[i];
+  if (character == "[") {
+    let values = [];
+    i += 1;
+    while (true) {
+      i = _skipFlowSpace(text, i);
+      if (i >= len(text)) {
+        error("yaml: unterminated flow sequence");
+      }
+      if (text[i] == "]") {
+        return {value: values, next: i + 1};
+      }
+      let parsed = _parseFlow(text, i);
+      push(values, parsed.value);
+      if (parsed.next <= i) {
+        i += 1;
+      } else {
+        i = parsed.next;
+      }
+      i = _skipFlowSpace(text, i);
+      if (i < len(text) and text[i] == ",") {
+        i += 1;
+      }
+    }
+  }
+  if (character == "{") {
+    let table = {};
+    i += 1;
+    while (true) {
+      i = _skipFlowSpace(text, i);
+      if (i >= len(text)) {
+        error("yaml: unterminated flow mapping");
+      }
+      if (text[i] == "}") {
+        return {value: table, next: i + 1};
+      }
+      let key = _parseFlow(text, i);
+      i = _skipFlowSpace(text, key.next);
+      if (i < len(text) and text[i] == ":") {
+        i += 1;
+      }
+      let value = _parseFlow(text, i);
+      table[str(key.value)] = value.value;
+      i = _skipFlowSpace(text, value.next);
+      if (i < len(text) and text[i] == ",") {
+        i += 1;
+      }
+    }
+  }
+  if (character == "\"") {
+    return _parseDoubleQuoted(text, i);
+  }
+  if (character == "'") {
+    return _parseSingleQuoted(text, i);
+  }
+  let start = i;
+  while (i < len(text) and text[i] != "," and text[i] != "]" and text[i] != "}" and text[i] != ":") {
+    i += 1;
+  }
+  return {value: _plainScalar(trim(slice(text, start, i))), next: i};
+}
+
+function _parseScalar(text) {
+  let value = trim(text);
+  if (len(value) == 0) {
+    return nil;
+  }
+  if (value[0] == "[" or value[0] == "{") {
+    return _parseFlow(value, 0).value;
+  }
+  if (value[0] == "\"") {
+    return _parseDoubleQuoted(value, 0).value;
+  }
+  if (value[0] == "'") {
+    return _parseSingleQuoted(value, 0).value;
+  }
+  return _plainScalar(value);
+}
+
+function _parseBlockScalar(lines, index, parentIndent, marker) {
+  let collected = [];
+  let i = index;
+  while (i < len(lines) and lines[i].indent > parentIndent) {
+    for b in range(0, lines[i].blanks) {
+      push(collected, "");
+    }
+    push(collected, lines[i].text);
+    i += 1;
+  }
+  let value = "";
+  if (startsWith(marker, "|")) {
+    value = join(collected, "\n");
+  } else {
+    value = join(collected, " ");
+  }
+  if (not endsWith(marker, "-")) {
+    value += "\n";
+  }
+  return {value: value, next: i};
+}
+
+function _parseMapping(lines, index, indent) {
+  let result = {};
+  let i = index;
+  while (i < len(lines) and lines[i].indent == indent and not _isSequenceLine(lines[i].text)) {
+    let separator = _mappingSeparator(lines[i].text);
+    if (separator < 0) {
+      break;
+    }
+    let keyText = trim(slice(lines[i].text, 0, separator));
+    let keyValue = _parseScalar(keyText);
+    let key = str(keyValue);
+    let rest = trim(slice(lines[i].text, separator + 1, len(lines[i].text)));
+    let value = nil;
+    if (len(rest) == 0) {
+      if (i + 1 < len(lines) and (lines[i + 1].indent > indent or
+          (lines[i + 1].indent == indent and _isSequenceLine(lines[i + 1].text)))) {
+        let child = _parseBlock(lines, i + 1, lines[i + 1].indent);
+        value = child.value;
+        i = child.next;
+      } else {
+        i += 1;
+      }
+    } else if (startsWith(rest, "|") or startsWith(rest, ">")) {
+      let child = _parseBlockScalar(lines, i + 1, indent, rest);
+      value = child.value;
+      i = child.next;
+    } else {
+      value = _parseScalar(rest);
+      i += 1;
+    }
+    result[key] = value;
+  }
+  return {value: result, next: i};
+}
+
+function _parseSequence(lines, index, indent) {
+  let result = [];
+  let i = index;
+  while (i < len(lines) and lines[i].indent == indent and _isSequenceLine(lines[i].text)) {
+    let rest = "";
+    if (lines[i].text != "-") {
+      rest = trim(slice(lines[i].text, 1, len(lines[i].text)));
+    }
+    if (len(rest) == 0) {
+      if (i + 1 < len(lines) and lines[i + 1].indent > indent) {
+        let child = _parseBlock(lines, i + 1, lines[i + 1].indent);
+        push(result, child.value);
+        i = child.next;
+      } else {
+        push(result, nil);
+        i += 1;
+      }
+    } else if (startsWith(rest, "|") or startsWith(rest, ">")) {
+      let child = _parseBlockScalar(lines, i + 1, indent, rest);
+      push(result, child.value);
+      i = child.next;
+    } else {
+      push(result, _parseScalar(rest));
+      i += 1;
+    }
+  }
+  return {value: result, next: i};
+}
+
+function _parseBlock(lines, index, indent) {
+  if (index >= len(lines)) {
+    return {value: nil, next: index};
+  }
+  let line = lines[index];
+  if (_isSequenceLine(line.text)) {
+    return _parseSequence(lines, index, line.indent);
+  }
+  if (_mappingSeparator(line.text) >= 0) {
+    return _parseMapping(lines, index, line.indent);
+  }
+  return {value: _parseScalar(line.text), next: index + 1};
+}
+
+function parseYaml(text) {
+  let lines = _yamlLines(text);
+  if (len(lines) == 0) {
+    return nil;
+  }
+  return _parseBlock(lines, 0, lines[0].indent).value;
+}
+
+function _spaces(count) {
+  let out = "";
+  for i in range(0, count) {
+    out += " ";
+  }
+  return out;
+}
+
+function _yamlString(text) {
+  let needsQuotes = len(text) == 0;
+  if (not needsQuotes) {
+    let first = text[0];
+    if (contains("-?:,[]{}#&*!|>'\"%@`", first)) {
+      needsQuotes = true;
+    }
+    if (contains(text, ": ") or contains(text, " #") or contains(text, "\n") or
+        contains(text, "\t") or text == "null" or text == "true" or text == "false" or
+        _isNumber(text) or trim(text) != text) {
+      needsQuotes = true;
+    }
+  }
+  if (not needsQuotes) {
+    return text;
+  }
+  let out = "\"";
+  for i in range(0, len(text)) {
+    let character = text[i];
+    if (character == "\"") {
+      out += "\\\"";
+    } else if (character == "\\") {
+      out += "\\\\";
+    } else if (character == "\n") {
+      out += "\\n";
+    } else if (character == "\t") {
+      out += "\\t";
+    } else if (character == "\r") {
+      out += "\\r";
+    } else {
+      out += character;
+    }
+  }
+  return out + "\"";
+}
+
+function _yamlKey(key) {
+  return _yamlString(str(key));
+}
+
+function _yamlInline(value) {
+  let kind = type(value);
+  if (kind == "nil") {
+    return "null";
+  }
+  if (kind == "string") {
+    return _yamlString(value);
+  }
+  if (kind == "number" or kind == "boolean") {
+    return str(value);
+  }
+  if (kind == "list") {
+    let parts = [];
+    for item in value {
+      push(parts, _yamlInline(item));
+    }
+    return "[" + join(parts, ", ") + "]";
+  }
+  if (kind == "map") {
+    let parts = [];
+    for key in value {
+      push(parts, _yamlKey(key) + ": " + _yamlInline(value[key]));
+    }
+    return "{" + join(parts, ", ") + "}";
+  }
+  return _yamlString(str(value));
+}
+
+function _isCollection(value) {
+  let kind = type(value);
+  return (kind == "list" or kind == "map") and len(value) > 0;
+}
+
+function _yamlBlock(lines, value, indent) {
+  let prefix = _spaces(indent);
+  if (type(value) == "map" and len(value) > 0) {
+    for key in value {
+      let child = value[key];
+      if (_isCollection(child)) {
+        push(lines, prefix + _yamlKey(key) + ":");
+        _yamlBlock(lines, child, indent + 2);
+      } else {
+        push(lines, prefix + _yamlKey(key) + ": " + _yamlInline(child));
+      }
+    }
+    return;
+  }
+  if (type(value) == "list" and len(value) > 0) {
+    for item in value {
+      if (_isCollection(item)) {
+        push(lines, prefix + "-");
+        _yamlBlock(lines, item, indent + 2);
+      } else {
+        push(lines, prefix + "- " + _yamlInline(item));
+      }
+    }
+    return;
+  }
+  push(lines, prefix + _yamlInline(value));
+}
+
+function toYaml(value) {
+  let lines = [];
+  _yamlBlock(lines, value, 0);
+  return join(lines, "\n") + "\n";
+}

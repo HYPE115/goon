@@ -1,0 +1,42 @@
+// Process, environment and standard-stream helpers.
+//
+//   let process = import("process");
+//
+//   print(process.platform(), process.pid());
+//   print(process.cwd(), process.args());
+//   print(process.env("PATH"));
+//   process.stdout("hello\n");
+//   process.stderr("warning\n");
+//   let line = process.stdin();
+//   if (line == nil) {
+//     process.exit(0);
+//   }
+//
+// env reads one variable, or every variable with env(nil). stdin reads one
+// line (nil at end of input); stdout and stderr write text without adding a
+// newline. args, cwd, exit, pid and platform forward to the runtime.
+
+let args = args;
+let cwd = cwd;
+let exit = exit;
+let pid = pid;
+let platform = platform;
+
+function env(name) {
+  if (name == nil) {
+    return envVars();
+  }
+  return getEnv(name);
+}
+
+function stdin() {
+  return input();
+}
+
+function stdout(text) {
+  write(text);
+}
+
+function stderr(text) {
+  writeErr(text);
+}

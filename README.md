@@ -361,7 +361,7 @@ if (not result.ok) {
 | Strings | `split`, `replace`, `upper`/`uppercase`, `lower`/`lowercase`, `trim`, `startsWith`, `endsWith` |
 | Math | `range`, `abs`, `min`, `max`, `round`, `floor`, `ceil`, `sqrt`, `pow`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `log`, `log2`, `log10`, `exp`, `clamp`, `hypot`, `sign`, `isNaN`, `isFinite`, `random` |
 | System / FS | `clock`/`time`, `sleep`, `args`, `exePath`, `scriptPath`, `cwd`, `chdir`/`cd`, `readFile`, `writeFile`, `copyFile`/`cp`, `fileExists`, `readDir`, `mkdir`, `mkdirAll`, `removeFile`/`rm`, `removeDir`/`rmdir`, `rename`/`moveFile`, `getEnv`, `envVars` |
-| Process / Net | `exec`/`runCommand`, `httpRequest`/`fetch` |
+| Process / Net | `exec`/`runCommand`, `httpRequest`/`fetch`, `httpListen`, `httpAccept`, `httpRespond`, `httpClose`, `httpUpgrade`, `wsConnect`, `wsSend`, `wsReceive`, `wsClose` |
 | Graphics (2D) | `gfxCreate`/`canvas`, `gfxWidth`, `gfxHeight`, `gfxClear`, `gfxSet`, `gfxGet`, `gfxLine`, `gfxRect`, `gfxFillRect`, `gfxCircle`, `gfxFillCircle`, `gfxSave` |
 | GUI (Win32) | `uiWindow`, `uiWindowStyled`/`uiWindowEx`, `uiTheme`, `uiLabel`, `uiInput`, `uiText`/`uiLog`, `uiCheckbox`, `uiButton`, `uiPanel`, `uiCanvas`, `uiProgress`, `uiStyle`, `uiSetText`, `uiGetText`, `uiSetChecked`, `uiChecked`, `uiSetProgress`, `uiSetEnabled`, `uiSetFocus`, `uiSetFont`, `uiClick`, `uiMove`, `uiSetVisible`, `uiSetCursor`, `uiInvalidate`, `uiSetTimer`, `uiStopTimer`, `uiMinimize`, `uiMaximize`, `uiRestore`, `uiContentSize`, `uiScreenSize`, `uiDpi`, `uiClose`, `uiRun`, `uiMessage`, `uiError`, `uiAsk`, `uiChooseFolder`, `uiChooseFile`, `uiSaveFile`, `uiOpenUrl`, `uiSetClipboard`, `uiGetClipboard` |
 | UI drawing | `uiDrawClear`, `uiFillRect`, `uiDrawRect`, `uiFillRoundRect`, `uiDrawRoundRect`, `uiDrawLine`, `uiDrawCircle`, `uiFillCircle`, `uiDrawEllipse`, `uiFillEllipse`, `uiDrawText`, `uiTextSize`, `uiDrawGradient`, `uiDrawImage` |
@@ -563,16 +563,27 @@ explicit path such as `import("lib/csv.goon")` also works. Importing needs the
 
 | Module | Contents |
 | --- | --- |
-| `collections` | `map`, `filter`, `reject`, `each`, `reduce`, `flatMap`, `flatten`, `unique`, `chunk`, `zip`, `enumerate`, `sum`, `average`, `groupBy`, `partition`, `find`, `findIndex`, `take`, `drop`, `windows`, `count`, `all`, `any`, `minBy`, `maxBy`, `sortBy` |
+| `collections` | `map`, `filter`, `reject`, `each`, `reduce`, `flatMap`, `flatten`, `unique`, `chunk`, `zip`, `enumerate`, `sum`, `average`, `groupBy`, `partition`, `find`, `findIndex`, `take`, `drop`, `windows`, `count`, `all`, `any`, `minBy`, `maxBy`, `sortBy`, `sort`, `sortWith`, `stableSort`, `includes`, `indexOf`, `slice`, `reverse`, `range`, `concat`, `shuffle`, `repeat`, `fill`, `first`, `last`, `head`, `tail`, `initial` |
 | `strings` | `repeat`, `padLeft`, `padRight`, `capitalize`, `title`, `words`, `lines`, `camelCase`, `snakeCase`, `kebabCase`, `stripPrefix`, `stripSuffix`, `truncate`, `escapeHtml`, `charAt`, `countOf`, `reverseString` |
-| `math` | `gcd`, `lcm`, `factorial`, `fibonacci`, `isPrime`, `primes`, `divisors`, `lerp`, `mean`, `median`, `variance`, `stddev`, `distance`, `degToRad`, `radToDeg`, `roundTo`, `percent` |
+| `math` | `gcd`, `lcm`, `factorial`, `fibonacci`, `isPrime`, `primes`, `divisors`, `lerp`, `mean`, `median`, `variance`, `stddev`, `distance`, `degToRad`, `radToDeg`, `roundTo`, `percent`, `sum`, `product`, `mod`, `clamp`, `sign`, `abs`, `floor`, `ceil`, `trunc`, `sqrt`, `pow`, `exp`, `log`, `sin`, `cos`, `tan`, `atan2`, `min`, `max` |
 | `maps` | `merge`, `entries`, `fromEntries`, `pick`, `omit`, `invert`, `mapValues`, `filterKeys`, `getOr`, `deepGet` |
 | `sets` | `set`, `toList`, `add`, `remove`, `hasValue`, `size`, `union`, `intersection`, `difference`, `isSubset` |
 | `paths` | `joinPath`, `dirname`, `basename`, `extension`, `stem`, `isAbsolute`, `splitPath`, `normalize` |
 | `base64` | `base64Encode`, `base64Decode`, `hexEncode`, `hexDecode` |
+| `crypto` | `sha256`, `sha1`, `md5`, `hmac`, `randomBytes`, `randomHex`, `constantTimeEqual`, `base64Url`, `unbase64Url`, `xorText`, `xorHex`, `unxorHex`, `caesar`, `rot13`, `vigenere`, `unvigenere` |
+| `aes` | `encryptBlock`, `decryptBlock`, `encryptCbc`, `decryptCbc` (AES-128/192/256, CBC with PKCS#7) |
+| `hash` | `sha256`, `sha256Bytes`, `sha1`, `sha1Bytes`, `md5`, `md5Bytes`, `hmac`, `hmacSha256`, `crc32`, `adler32`, `fnv1a`, `djb2` |
+| `regex` | `test`, `match`, `matchAll`, `replace`, `replaceAll`, `split`, `escape` (literals, classes, groups, alternation, `* + ?`, anchors) |
+| `json` | `parse`, `stringify`, `parseSafe`, `clone` |
+| `log` | `debug`, `info`, `warn`, `error`, `withLevel`, `withTimestamp`, `jsonLines`, `json` |
+| `format` | `sprintf`, `printf`, `pad`, `padEnd`, `currency`, `percent`, `bytes`, `number` |
+| `markdown` | `parse`, `render`, `inline` (headings, paragraphs, fenced code, quotes, lists, rules, tables; strong, em, code, links, images, strike) |
+| `heap` | `create`, `minHeap`, `maxHeap`, `push`, `pop`, `peek`, `size` |
+| `linkedList` | `create`, `push`, `unshift`, `remove`, `each`, `size`, `toList` |
+| `tree` | `node`, `insert`, `remove`, `walk`, `depth`, `leaves` |
 | `csv` | `parseCsv`, `toCsv` |
-| `random` | `randomInt`, `shuffle`, `choice`, `sample`, `weightedChoice`, `uuid4` |
-| `datetime` | `dateParts`, `formatDate`, `formatTime`, `formatDateTime`, `isLeapYear`, `daysInMonth`, `formatDuration` |
+| `random` | `randomInt`, `shuffle`, `choice`, `sample`, `weightedChoice`, `uuid4`, `uuid7`, `nanoid`, `nanoidWith` |
+| `datetime` | `now`, `dateParts`, `fromParts`, `parse`, `fromIso`, `toIso`, `formatDate`, `formatTime`, `formatDateTime`, `timezone`, `startOf`, `endOf`, `addDays`, `addMonths`, `addYears`, `diff`, `isLeapYear`, `daysInMonth`, `formatDuration` |
 | `cli` | `parseArgs`, `usage` |
 | `colors` | `hexToRgb`, `rgbToHex`, `mix`, `lighten`, `darken`, `luminance` |
 | `url` | `encode`, `decode`, `parseQuery`, `buildQuery`, `parseUrl`, `joinUrl` |
@@ -580,14 +591,267 @@ explicit path such as `import("lib/csv.goon")` also works. Importing needs the
 | `text` | `normalizeSpace`, `wrap`, `indent`, `dedent`, `slugify`, `levenshtein`, `similarity`, `initials`, `center`, `truncateMiddle`, `pluralize` |
 | `table` | `render`, `renderWith`, `markdown`, `markdownWith` |
 | `ansi` | `style`, `background`, `rgb`, `bold`, `dim`, `italic`, `underline`, `inverse`, `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `gray`, `strip` |
-| `validation` | `isBlank`, `isInteger`, `isNumber`, `isHex`, `isEmail`, `isUrl`, `isIdentifier`, `minLength`, `maxLength`, `oneOf`, `missing`, `hasAll` |
+| `validation` | `isBlank`, `isInteger`, `isNumber`, `isHex`, `isEmail`, `isUrl`, `isIdentifier`, `isSlug`, `isHexColor`, `isUuid`, `isCreditCard`, `isIpv4`, `isIpv6`, `isBase64`, `isJson`, `minLength`, `maxLength`, `oneOf`, `missing`, `hasAll` |
+| `email` | `parse`, `parseList`, `validate`, `normalize`, `format`, `message`, `envelope`, `smtp`, `send` (strict address checks, MIME messages, SMTP through curl) |
+| `db` | `open`, `memory`, `save`, `exec`, `query`, `tables`, `schema` (single-table SQL engine persisted as JSON: CREATE/DROP/INSERT/SELECT/UPDATE/DELETE, WHERE, ORDER BY, LIMIT, aggregates) |
+| `worker` | `pool`, `map`, `parallel`, `series`, `retry`, `background`, `debounce`, `throttle` (cooperative workers on the async loop; GOON has no OS threads) |
+| `shell` | `exec`, `output`, `status`, `lines`, `shell`, `pipe`, `spawn`, `which`, `allowed` (command execution behind the `process` permission; cmd/sh pipelines, cooperative spawn) |
 | `svg` | `document`, `escape`, `attrs`, `empty`, `container`, `rect`, `circle`, `ellipse`, `line`, `path`, `polygon`, `polyline`, `text`, `group`, `defs`, `styleSheet`, `linearGradient`, `verticalGradient`, `points` |
 | `ascii` | `bar`, `sparkline`, `progress`, `rule`, `box` |
 | `geometry` | `point`, `add`, `subtract`, `scale`, `magnitude`, `normalize`, `dot`, `distance`, `manhattan`, `midpoint`, `lerp`, `angle`, `rotate`, `rotateAround`, `radians`, `degrees`, `rect`, `center`, `containsPoint`, `intersects`, `union`, `circle`, `circleContains`, `polygonArea`, `boundingBox` |
-| `image` | `create`, `blank`, `get`, `set`, `fill`, `fillRect`, `drawRect`, `line`, `circle`, `fillCircle`, `gradient`, `toPpm`, `savePpm` |
-| `testing` | `test`, `assertEquals`, `assertTrue`, `assertFalse`, `assertNotNil`, `summary`, `exitWithSummary` |
+| `image` | `create`, `blank`, `get`, `set`, `fill`, `fillRect`, `drawRect`, `line`, `circle`, `fillCircle`, `gradient`, `resize`, `crop`, `blur`, `rotate`, `toPpm`, `savePpm` |
+| `html` | `escape`, `raw`, `text`, `render`, `tag`, `voidTag`, `document`, `link`, `image`, `list`, `table`, `tableWith`, `form`, `input`, `select`, `textarea`, `script`, `inlineScript`, `style`, `meta`, `stylesheet` |
+| `css` | `declarations`, `rule`, `classRule`, `media`, `keyframes`, `variables`, `stylesheet` |
+| `web` | `template`, `urlEncode`, `urlDecode`, `queryString`, `parseQuery`, `slug`, `page`, `pageWithHead`, `meta`, `stylesheetLink`, `script`, `nav`, `inject`, `fromFile`, `bundle`, `build`, `writeSite` |
+| `router` | `new`, `match`, `matchQuery`, `params`, `query` |
+| `server` | `create`, `listen`, `route`, `get`, `post`, `middleware`, `static`, `staticAt`, `json`, `html`, `text`, `status`, `cors`, `corsWith` |
+| `cookie` | `parse`, `get`, `set`, `setWith`, `clear`, `clearWith`, `sign`, `verify` |
+| `session` | `middleware`, `middlewareWith`, `get`, `set`, `clear`, `sign`, `verify` |
+| `websocket` | `connect`, `connectWith`, `accept`, `send`, `onMessage`, `listen`, `close` |
+| `multipart` | `parse`, `parseBody`, `boundary`, `field`, `file`, `save` |
+| `bigint` | `zero`, `fromInt`, `parse`, `toString`, `toNumber`, `compare`, `eq`, `isZero`, `abs`, `neg`, `add`, `sub`, `mul`, `divmod`, `div`, `mod`, `pow`, `gcd` |
+| `decimal` | `fromInt`, `fromNumber`, `parse`, `toString`, `toNumber`, `neg`, `abs`, `normalize`, `add`, `sub`, `mul`, `divide`, `div`, `compare`, `eq`, `round`, `format` |
+| `rational` | `fromInt`, `fromInts`, `fromDecimal`, `parse`, `toString`, `toNumber`, `toDecimal`, `neg`, `abs`, `inverse`, `add`, `sub`, `mul`, `divide`, `div`, `compare`, `eq` |
+| `arena` | `create`, `capacity`, `used`, `remaining`, `stats`, `tryAlloc`, `alloc`, `free`, `reset`, `resetPeak` |
+| `memory` | `usage`, `bytes`, `format`, `limit` |
+| `scheduler` | `every`, `at`, `cron`, `cancel`, `pending`, `jobs`, `run`, `matches` |
+| `js` | `indent`, `onReady`, `query`, `queryAll`, `on`, `text`, `html`, `console`, `fetchJson` |
+| `android` | `packagePath`, `manifest`, `activity`, `settingsGradle`, `rootBuildGradle`, `appBuildGradle`, `gradleProperties`, `stringsXml`, `readme`, `scaffold` |
+| `testing` | `test`, `describe`, `beforeEach`, `afterEach`, `expect`, `mock`, `spyOn`, `withSnapshots`, `assertEquals`, `assertTrue`, `assertFalse`, `assertNotNil`, `summary`, `exitWithSummary` |
+| `algo` | `quickSort`, `mergeSort`, `heapSort`, `binarySearch`, `kmpSearch`, `bfs`, `dfs`, `components`, `dijkstra`, `aStar`, `permutations`, `combinations`, `cartesian` |
+| `async` | `resolve`, `reject`, `promise`, `await`, `all`, `race`, `setTimeout`, `setInterval`, `delay`, `pending`, `run` |
+| `audio` | `create`, `frames`, `duration`, `encodeWav`, `decodeWav` |
+| `bits` | `bitAnd`, `bitOr`, `bitXor`, `bitNot`, `shiftLeft`, `shiftRight`, `popcount`, `toBinary`, `fromBinary` |
+| `buffer` | `fromArray`, `toArray`, `fromString`, `toString`, `readU8`, `readU16`, `readU32`, `readU16BE`, `readU32BE`, `writeU8`, `writeU16`, `writeU32`, `writeU16BE`, `writeU32BE`, `slice`, `concat`, `toBase64`, `fromBase64` |
+| `compression` | `inflateRaw`, `deflateRaw`, `crc32`, `gzip`, `gunzip` |
+| `debug` | `inspect`, `dump`, `trace`, `timer`, `profile`, `benchmark` |
+| `dotenv` | `parse`, `load`, `expand` |
+| `fs` | `read`, `write`, `append`, `exists`, `list`, `stat`, `mkdir`, `remove`, `copy`, `move`, `readLines`, `tempPath` |
+| `graph` | `create`, `createUndirected` |
+| `http` | `client`, `withHeaders`, `withTimeout`, `get`, `post`, `request`, `download`, `upload` |
+| `i18n` | `pluralCategory`, `interpolate`, `translator`, `formatNumber`, `formatDate` |
+| `jpeg` | `decode`, `encode` |
+| `lru` | `create` |
+| `ml` | `mean`, `zeros`, `ones`, `dot`, `addVectors`, `subtractVectors`, `scaleVector`, `magnitude`, `distance`, `argmax`, `transpose`, `matMul`, `matVec`, `rng`, `shuffleSeeded`, `standardize`, `minMaxScale`, `standardizeColumns`, `oneHot`, `trainTestSplit`, `meanSquaredError`, `meanAbsoluteError`, `r2Score`, `accuracy`, `confusionMatrix`, `classificationReport`, `linearRegression`, `linearRegressionWith`, `sigmoid`, `logisticRegression`, `logisticRegressionWith`, `kNN`, `kNNRegress`, `kMeans`, `kMeansWith`, `gaussianNaiveBayes` |
+| `nn` | `sigmoid`, `relu`, `leakyRelu`, `tanh`, `softmax`, `dense`, `denseSeeded`, `network`, `parameters`, `summary`, `predict`, `predictAll`, `predictClass`, `meanSquaredError`, `binaryCrossEntropy`, `categoricalCrossEntropy`, `trainSample`, `fit`, `accuracy`, `evaluate` |
+| `pdf` | `create` |
+| `png` | `encode`, `decode` |
+| `process` | `args`, `cwd`, `exit`, `pid`, `platform`, `env`, `stdin`, `stdout`, `stderr` |
+| `queue` | `create` |
+| `rl` | `bandit`, `ucbBandit`, `runBandit`, `qLearning`, `sarsa`, `train`, `replayBuffer`, `dqn`, `trainDQN`, `gridWorld` |
+| `stack` | `create` |
+| `toml` | `parseToml`, `toToml` |
+| `trie` | `create` |
+| `unicode` | `codePoints`, `fromCodePoints`, `normalize`, `graphemes`, `length` |
+| `xml` | `parseXml`, `element`, `toXml`, `toXmlDocument`, `toXmlPretty` |
+| `yaml` | `parseYaml`, `toYaml` |
 
 `goon lib/selftest.goon` runs the library self-test on both engines.
+
+### Websites and Android apps
+
+`html`, `css`, `js` and `web` generate static sites entirely in GOON:
+
+```goon
+let h = import("html");
+let css = import("css");
+let web = import("web");
+
+let home = web.pageWithHead("Home", h.tag("h1", nil, h.text("Hello")), [
+  web.stylesheetLink("style.css"),
+]);
+web.writeSite("dir", [
+  {path: "index.html", content: home},
+  {path: "style.css", content: css.rule("body", {font: "16px sans-serif"})},
+]);
+```
+
+Native HTML is supported too: `web.bundle` takes raw HTML with optional CSS
+and JavaScript and returns the files to write, while `web.inject` adds a
+`<style>` and a `<script>` block to an existing HTML document.
+
+```goon
+let web = import("web");
+let js = import("js");
+
+// HTML only, HTML + CSS, or HTML + CSS + JS.
+web.build("site", {
+  title: "Hello",
+  html: "<button id=\"go\">Click</button><p id=\"out\">waiting</p>",
+  css: "#out { font-size: 24px; }",
+  js: js.onReady(js.on("#go", "click", "function() { " + js.text("#out", "clicked!") + " }")),
+});
+
+// Separate index.html, style.css and app.js instead of inline assets.
+web.build("site", {html: "<p>split</p>", inline: false});
+
+// Load an existing page, add assets, write it back.
+let page = web.inject(web.fromFile("old.html"), "body { margin: 0; }", "console.log('hi');");
+```
+
+`android.scaffold(dir, config)` generates a complete Android Studio project
+whose UI is a WebView loading `app/src/main/assets/index.html`:
+
+```goon
+let android = import("android");
+android.scaffold("my-app", {
+  name: "MyApp",
+  package: "com.example.myapp",
+  title: "My App",
+  html: "<!DOCTYPE html><h1>Hello from GOON</h1>",
+});
+```
+
+GOON does not compile the APK itself: open the folder in Android Studio or run
+Gradle.
+
+### HTTP servers
+
+`server` serves plain HTTP/1.1 (no TLS) on top of the `httpListen`,
+`httpAccept`, `httpRespond` and `httpClose` builtins, one request at a time:
+
+```goon
+let server = import("server");
+
+let app = server.create();
+app.use(server.cors());
+app.use(server.static("public"));
+app.get("/", function(request) {
+  return server.html("<h1>Hello</h1>");
+});
+app.get("/users/:id", function(request) {
+  return server.json({id: request.params.id, page: request.query.page});
+});
+app.post("/echo", function(request) {
+  let response = server.json({received: request.body});
+  response.status = 201;
+  return response;
+});
+app.listen(8080);
+```
+
+`listen` accepts a port or `{host, port, quiet, maxRequests}`; the host defaults
+to `127.0.0.1`. Handlers return `nil` (404), a string, or a
+`{status, headers, body}` map. Middleware is `function(request)` returning `nil`
+to continue or a response to stop the chain. `router` exposes the matching
+alone: `params("/users/:id", "/users/42")`, `query("?page=2")`, and `new()` for
+method-aware dispatch.
+
+`cookie` reads and writes cookies (`parse`, `get`, `set`, `setWith`, `clear`,
+`clearWith`) and signs values with `sign`/`verify`. `session` builds on it with
+an in-memory store: `app.use(session.middleware("secret"))` exposes
+`request.session`, and handlers use `session.get`, `session.set` and
+`session.clear`.
+
+`multipart` parses `multipart/form-data` uploads:
+
+```goon
+app.post("/upload", function(request) {
+  let form = multipart.parse(request);
+  let saved = [];
+  for part in form.files {
+    push(saved, multipart.save(part, "uploads"));  // sanitized file name
+  }
+  return server.json({fields: form.fields, saved: saved});
+});
+```
+
+Parts carry `name`, `filename`, `contentType`, `headers`, `size`, exact bytes
+in `data`, and a lossy `text`. `save` writes `data` (a byte list) with
+`writeFile`, which accepts byte lists as well as strings.
+
+`websocket` speaks RFC 6455 over plain `ws://` (no TLS):
+
+```goon
+let ws = import("websocket");
+
+// Client
+let socket = ws.connect("ws://127.0.0.1:8080/chat");
+socket.onMessage(function(message) { print(message.text); });
+socket.send("hello");
+socket.listen();   // blocks until the peer closes
+socket.close();
+
+// Server, inside a server handler
+app.get("/ws", function(request) {
+  let socket = ws.accept(request);
+  socket.onMessage(function(message) {
+    socket.send("echo: " + message.text);
+    return true;
+  });
+  socket.listen();
+  return nil;
+});
+```
+
+### Money and exact numbers
+
+Floats are fine for graphics, not for cents. `decimal` is fixed-point on top
+of `bigint`, and `rational` keeps exact fractions:
+
+```goon
+let decimal = import("decimal");
+let rational = import("rational");
+
+let price = decimal.parse("19.99");
+let subtotal = decimal.mul(price, decimal.fromInt(3));    // 59.97
+let tax = decimal.mul(subtotal, decimal.parse("0.0825")); // 4.947525
+let total = decimal.add(subtotal, tax);
+print(decimal.format(total, 2));   // 64.92 across 3 items
+
+print(decimal.toString(decimal.add(decimal.parse("0.1"), decimal.parse("0.2")))); // 0.3
+
+let third = rational.fromInts(1, 3);
+print(rational.toString(rational.add(third, rational.fromInts(1, 6)))); // 1/2
+print(decimal.toString(rational.toDecimal(third, 4)));                  // 0.3333
+```
+
+`bigint` values are `{sign, digits}` with base 10^7 limbs, `decimal` values are
+`{units, scale}` (the number is `units / 10^scale`), and `rational` values are
+reduced `{num, den}`. Rounds are half away from zero.
+
+### Memory
+
+`memory.usage()` reports the process memory as `{rss, private, peak}` in bytes
+(working set on Windows; RSS and peak on Linux; nil where unknown) and
+`memory.format(bytes)` prints a size. `arena` is a cooperative byte budget with
+first-fit allocation, freeing and reuse:
+
+```goon
+let memory = import("memory");
+let arena = import("arena");
+
+print(memory.format(memory.usage().rss));   // e.g. 18.4 MB
+
+let pool = arena.create(memory.bytes(8));   // 8 MB budget
+let block = arena.alloc(pool, 1024);
+print(arena.stats(pool));                   // {capacity, used, remaining, peak, blocks}
+arena.free(pool, block);
+```
+
+The interpreter heap is garbage collected and cannot be capped; the arena
+limits what a program tracks itself (buffers, uploads, caches).
+
+### Scheduling
+
+`async` drives timers, and `scheduler` adds jobs on top:
+
+```goon
+let scheduler = import("scheduler");
+
+let tick = scheduler.every(1000, function() { print("tick"); });
+let later = scheduler.at(500, function() { print("later"); });
+let alarm = scheduler.at("2026-12-06T18:00:00Z", function() { print("alarm"); });
+let digest = scheduler.cron("0 9 * * 1", function() { print("monday 9h"); });
+
+scheduler.run();          // an interval keeps it running
+scheduler.cancel(tick);   // stop one (also from its own callback)
+```
+
+`every`, `at` and `cron` only register; `run()` drives the loop. `at` takes a
+delay in milliseconds or an ISO date, and cron expressions are the usual five
+fields in UTC (`*`, `n`, `a-b`, lists and `*/n`) with `matches(expression,
+timestamp)` available for testing.
 
 ## Self-hosting
 
@@ -644,10 +908,16 @@ selfhost/
 lib/
   collections.goon  strings.goon  math.goon  maps.goon  sets.goon
   paths.goon  base64.goon  csv.goon  random.goon  datetime.goon
+  crypto.goon  aes.goon  hash.goon  regex.goon  json.goon  log.goon
+  format.goon  markdown.goon  heap.goon  linkedList.goon  tree.goon  _bits.goon
   cli.goon  colors.goon  url.goon  semver.goon  text.goon
   table.goon  ansi.goon  validation.goon  svg.goon  ascii.goon
-  geometry.goon  image.goon
+  geometry.goon  image.goon  html.goon  css.goon
+  web.goon  js.goon  android.goon  server.goon  router.goon
   testing.goon  selftest.goon
+website/
+  build.goon      generates the GOON website with the web library
+  dir/            generated HTML and CSS
 ```
 
 ## Design notes

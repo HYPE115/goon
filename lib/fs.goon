@@ -1,0 +1,141 @@
+// Filesystem helpers on top of the native file builtins.
+//
+//   let fs = import("fs");
+//   fs.write("notes.txt", "hello\n");
+//   fs.append("notes.txt", "world\n");
+//   print(fs.readLines("notes.txt"));   // [hello, world]
+//   print(fs.stat("notes.txt"));
+//   fs.copy("notes.txt", "backup.txt");
+//   fs.move("backup.txt", "old.txt");
+//   fs.remove("old.txt");
+//
+// Reading needs the fs.read permission, writing needs fs.write, and
+// tempPath reads TEMP from the environment (env permission).
+
+let _paths = import("paths");
+let _random = import("random");
+
+function read(path) {
+  return readFile(path);
+}
+
+function write(path, content) {
+  writeFile(path, content);
+}
+
+// Appends without truncating; creates the file when it does not exist yet.
+function append(path, content) {
+  if (fileExists(path)) {
+    writeFile(path, readFile(path) + content);
+  } else {
+    writeFile(path, content);
+  }
+}
+
+function exists(path) {
+  return fileExists(path);
+}
+
+// Directory entries sorted by name: [{name, isDir, isFile, size}, ...].
+function list(path) {
+  let entries = readDir(path);
+  return sort(entries, function(a, b) {
+    if (a.name < b.name) {
+      return -1;
+    }
+    if (a.name > b.name) {
+      return 1;
+    }
+    return 0;
+  });
+}
+
+// Metadata for a path, or nil when it does not exist.
+function stat(path) {
+  let clean = path;
+  while (len(clean) > 1 and (endsWith(clean, "/") or endsWith(clean, "\\"))) {
+    if (len(clean) == 3 and clean[1] == ":") {
+      break;
+    }
+    clean = slice(clean, 0, len(clean) - 1);
+  }
+  if (not fileExists(clean)) {
+    return nil;
+  }
+  let name = _paths.basename(clean);
+  let info = {name: name, path: clean, isDir: false, isFile: true, size: 0};
+  if (len(name) == 0) {
+    info.isDir = true;
+    info.isFile = false;
+    return info;
+  }
+  for entry in readDir(_paths.dirname(clean)) {
+    if (entry.name == name) {
+      info.isDir = entry.isDir;
+      info.isFile = entry.isFile;
+      info.size = entry.size;
+      return info;
+    }
+  }
+  return info;
+}
+
+function mkdir(path) {
+  mkdirAll(path);
+}
+
+// Removes a file or an empty directory. Returns false when the path is gone.
+function remove(path) {
+  if (not fileExists(path)) {
+    return false;
+  }
+  let info = stat(path);
+  if (info != nil and info.isDir) {
+    removeDir(path);
+  } else {
+    removeFile(path);
+  }
+  return true;
+}
+
+function copy(source, destination) {
+  copyFile(source, destination);
+}
+
+function move(source, destination) {
+  rename(source, destination);
+}
+
+// Splits a file into lines, accepting both LF and CRLF endings.
+function readLines(path) {
+  let content = readFile(path);
+  if (len(content) == 0) {
+    return [];
+  }
+  let raw = split(content, "\n");
+  let lines = [];
+  for line in raw {
+    let clean = line;
+    if (endsWith(clean, "\r")) {
+      clean = slice(clean, 0, len(clean) - 1);
+    }
+    push(lines, clean);
+  }
+  if (len(lines) > 0 and lines[len(lines) - 1] == "") {
+    pop(lines);
+  }
+  return lines;
+}
+
+// A fresh path in the system temporary directory, e.g. tempPath("goon") ->
+// C:\Users\...\Temp\goon-3f2a.... The file is not created.
+function tempPath(prefix) {
+  let base = getEnv("TEMP");
+  if (base == nil or len(base) == 0) {
+    base = getEnv("TMP");
+  }
+  if (base == nil or len(base) == 0) {
+    base = ".";
+  }
+  return _paths.joinPath([base, prefix + "-" + _random.uuid4()]);
+}

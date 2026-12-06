@@ -1,0 +1,171 @@
+// Cookie helpers: parse, read, set, clear and sign.
+//
+//   let cookie = import("cookie");
+//
+//   let jar = cookie.parse("theme=dark; token=a%20b");
+//   print(jar.theme);                  // dark
+//   print(cookie.get("theme", jar));    // dark
+//   print(cookie.set("theme", "dark")); // theme=dark; Path=/
+//
+// Inside a server handler, write the header on the response:
+//   response.headers["Set-Cookie"] = cookie.set("theme", "dark");
+//
+// Signed values detect tampering (HMAC-SHA256):
+//   let signed = cookie.sign("user=42", "secret");
+//   print(cookie.verify(signed, "secret"));  // user=42
+//   print(cookie.verify(signed, "wrong"));   // nil
+
+let _crypto = import("crypto");
+let _url = import("url");
+
+function _value(config, key, fallback) {
+  if (config != nil and has(config, key)) {
+    return config[key];
+  }
+  return fallback;
+}
+
+// Parse a Cookie header into a map of name -> decoded value.
+function parse(header) {
+  let result = {};
+  if (header == nil) {
+    return result;
+  }
+  for part in split(str(header), ";") {
+    let item = trim(part);
+    if (len(item) == 0) {
+      continue;
+    }
+    let equals = indexOf(item, "=");
+    if (equals < 0) {
+      result[item] = "";
+    } else {
+      let name = trim(slice(item, 0, equals));
+      let value = trim(slice(item, equals + 1, len(item)));
+      if (len(value) >= 2 and startsWith(value, "\"") and endsWith(value, "\"")) {
+        value = slice(value, 1, len(value) - 1);
+      }
+      result[name] = _url.decode(value);
+    }
+  }
+  return result;
+}
+
+function _header(source, name) {
+  let wanted = lower(name);
+  for key in keys(source) {
+    if (lower(key) == wanted) {
+      return str(source[key]);
+    }
+  }
+  return nil;
+}
+
+// Read one cookie. `source` can be a Cookie header string, a headers map, a
+// request map ({headers: {...}}) or an already parsed jar.
+function get(name, source) {
+  if (source == nil) {
+    return nil;
+  }
+  if (typeof(source) == "map") {
+    if (has(source, "headers") and typeof(source.headers) == "map") {
+      return parse(_header(source.headers, "cookie"))[name];
+    }
+    let header = _header(source, "cookie");
+    if (header != nil) {
+      return parse(header)[name];
+    }
+    return source[name];
+  }
+  return parse(str(source))[name];
+}
+
+// Serialize one cookie with the default options (Path=/).
+function set(name, value) {
+  return setWith(name, value, {});
+}
+
+// Serialize one cookie. Options: path, domain, maxAge, expires, httpOnly,
+// secure, sameSite.
+function setWith(name, value, options) {
+  let config = options;
+  if (config == nil) {
+    config = {};
+  }
+  let header = str(name) + "=" + _url.encode(str(value));
+  header += "; Path=" + str(_value(config, "path", "/"));
+  if (has(config, "domain")) {
+    header += "; Domain=" + str(config.domain);
+  }
+  if (has(config, "maxAge")) {
+    header += "; Max-Age=" + str(int(config.maxAge));
+  }
+  if (has(config, "expires")) {
+    header += "; Expires=" + str(config.expires);
+  }
+  if (_value(config, "httpOnly", false)) {
+    header += "; HttpOnly";
+  }
+  if (_value(config, "secure", false)) {
+    header += "; Secure";
+  }
+  let sameSite = _value(config, "sameSite", nil);
+  if (sameSite != nil and len(str(sameSite)) > 0) {
+    header += "; SameSite=" + str(sameSite);
+  }
+  return header;
+}
+
+// Serialize an expired cookie with the default options.
+function clear(name) {
+  return clearWith(name, {});
+}
+
+// Serialize an expired cookie (Max-Age=0, epoch Expires) with the given
+// options; path, domain, secure and sameSite should match the original.
+function clearWith(name, options) {
+  let config = {};
+  if (options != nil) {
+    for key in keys(options) {
+      config[key] = options[key];
+    }
+  }
+  config.maxAge = 0;
+  config.expires = "Thu, 01 Jan 1970 00:00:00 GMT";
+  return setWith(name, "", config);
+}
+
+// Sign a value: "value.<hmac-sha256 hex>".
+function sign(value, secret) {
+  let text = str(value);
+  return text + "." + _crypto.hmac("sha256", str(secret), text);
+}
+
+function _splitLast(text, marker) {
+  let index = -1;
+  for i in range(0, len(text)) {
+    if (text[i] == marker) {
+      index = i;
+    }
+  }
+  if (index < 0) {
+    return [text, ""];
+  }
+  return [slice(text, 0, index), slice(text, index + 1, len(text))];
+}
+
+// Return the original value when the signature is valid, nil otherwise.
+function verify(signed, secret) {
+  if (signed == nil) {
+    return nil;
+  }
+  let parts = _splitLast(str(signed), ".");
+  if (len(parts[1]) == 0) {
+    return nil;
+  }
+  let expected = _crypto.hmac("sha256", str(secret), parts[0]);
+  if (_crypto.constantTimeEqual(expected, parts[1])) {
+    return parts[0];
+  }
+  return nil;
+}

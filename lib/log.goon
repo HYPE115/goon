@@ -1,0 +1,109 @@
+// A small leveled logger.
+//
+//   let log = import("log");
+//   log.info("starting");
+//   log.withLevel("debug");
+//   log.debug("details");
+//   log.withTimestamp(true);
+//   log.warn("careful");
+//   log.json({event: "done", count: 3});
+//
+// Levels, from least to most severe: debug, info, warn, error. The default
+// minimum level is info. warn and error go to stderr, the others to stdout.
+
+let datetime = import("datetime");
+
+const _LEVELS = ["debug", "info", "warn", "error"];
+const _LABELS = ["DEBUG", "INFO ", "WARN ", "ERROR"];
+
+let _minimum = 1;
+let _timestamp = false;
+let _jsonMode = false;
+
+function _levelNumber(level) {
+  for i in range(0, len(_LEVELS)) {
+    if (_LEVELS[i] == lower(str(level))) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function _emit(severity, message) {
+  if (severity < _minimum) {
+    return nil;
+  }
+  let text = str(message);
+  let line = "";
+  if (_jsonMode) {
+    let entry = {level: _LEVELS[severity], message: text};
+    if (_timestamp) {
+      entry.time = datetime.formatDateTime(datetime.now());
+    }
+    line = jsonStringify(entry);
+  } else {
+    if (_timestamp) {
+      line += "[" + datetime.formatDateTime(datetime.now()) + "] ";
+    }
+    line += _LABELS[severity] + " " + text;
+  }
+  if (severity >= 2) {
+    eprintln(line);
+  } else {
+    print(line);
+  }
+  return nil;
+}
+
+function debug(message) {
+  return _emit(0, message);
+}
+
+function info(message) {
+  return _emit(1, message);
+}
+
+function warn(message) {
+  return _emit(2, message);
+}
+
+function error(message) {
+  return _emit(3, message);
+}
+
+// Set the minimum level ("debug", "info", "warn" or "error"). Unknown levels
+// are ignored with a warning. Returns the active level.
+function withLevel(level) {
+  let number = _levelNumber(level);
+  if (number < 0) {
+    _emit(2, "unknown log level '" + str(level) + "', keeping '" + _LEVELS[_minimum] + "'");
+    return _LEVELS[_minimum];
+  }
+  _minimum = number;
+  return _LEVELS[_minimum];
+}
+
+// Prefix lines with a UTC timestamp. Returns the new setting.
+function withTimestamp(enabled) {
+  if (enabled) {
+    _timestamp = true;
+  } else {
+    _timestamp = false;
+  }
+  return _timestamp;
+}
+
+// Toggle JSON lines. Returns the new setting.
+function jsonLines(enabled) {
+  if (enabled) {
+    _jsonMode = true;
+  } else {
+    _jsonMode = false;
+  }
+  return _jsonMode;
+}
+
+// Log a value as JSON at info level.
+function json(value) {
+  return _emit(1, jsonStringify(value));
+}

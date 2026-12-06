@@ -1,0 +1,249 @@
+// Cooperative async helpers: promises, timers and a small task loop.
+//
+//   let a = import("async");
+//
+//   let doubled = a.resolve(21).then(function(value) { return value * 2; });
+//   a.run();                        // runs queued promise callbacks
+//   print(a.await(doubled));        // 42
+//
+//   a.setTimeout(function() { print("later"); }, 100);
+//   a.setInterval(..., 50)          // returns {id, clear}
+//   a.run();                        // sleeps when needed, runs timers
+//
+//   let pair = a.all([a.delay(10), a.delay(20)]);
+//   a.await(pair);
+//
+// Single-threaded and cooperative: there are no OS threads. Promise
+// callbacks are queued and run by run(), or by await() when the promise is
+// still pending. clock() is in milliseconds, so delays are too.
+
+let _tasks = [];
+let _nextId = 1;
+
+// -------------------------------- promises ---------------------------------
+
+function _settle(target, state, value) {
+  if (target.state != "pending") {
+    return;
+  }
+  target.state = state;
+  target.value = value;
+  let handlers = target.handlers;
+  target.handlers = [];
+  for handler in handlers {
+    _dispatch(target, handler);
+  }
+}
+
+function _dispatch(target, handler) {
+  push(_tasks, {
+    id: 0,
+    due: 0,
+    interval: nil,
+    cancelled: false,
+    callback: function() {
+      let callback = handler.onFulfilled;
+      if (target.state == "rejected") {
+        callback = handler.onRejected;
+      }
+      if (callback == nil) {
+        _settle(handler.next, target.state, target.value);
+        return;
+      }
+      let value = callback(target.value);
+      _settle(handler.next, "fulfilled", value);
+    },
+  });
+}
+
+function _then(target, onFulfilled, onRejected) {
+  let next = _makePromise();
+  let handler = {onFulfilled: onFulfilled, onRejected: onRejected, next: next};
+  if (target.state == "pending") {
+    push(target.handlers, handler);
+  } else {
+    _dispatch(target, handler);
+  }
+  return next;
+}
+
+function _makePromise() {
+  let target = {state: "pending", value: nil, handlers: []};
+  target.then = function(onFulfilled) {
+    return _then(target, onFulfilled, nil);
+  };
+  target.catch = function(onRejected) {
+    return _then(target, nil, onRejected);
+  };
+  target.stateOf = function() {
+    return target.state;
+  };
+  target.valueOf = function() {
+    return target.value;
+  };
+  return target;
+}
+
+function resolve(value) {
+  let target = _makePromise();
+  _settle(target, "fulfilled", value);
+  return target;
+}
+
+function reject(value) {
+  let target = _makePromise();
+  _settle(target, "rejected", value);
+  return target;
+}
+
+// Creates a promise from an executor receiving (resolve, reject).
+function promise(executor) {
+  let target = _makePromise();
+  executor(function(value) {
+    _settle(target, "fulfilled", value);
+  }, function(value) {
+    _settle(target, "rejected", value);
+  });
+  return target;
+}
+
+// Waits for the value: drives the task loop while the promise is pending,
+// returns the value, and raises an error when the promise is rejected.
+function await(target) {
+  while (target.state == "pending" and len(_tasks) > 0) {
+    _step();
+  }
+  if (target.state == "pending") {
+    error("await: the promise never settles (no pending tasks)");
+  }
+  if (target.state == "rejected") {
+    error("await: " + str(target.value));
+  }
+  return target.value;
+}
+
+function _allAt(items, index, values, remaining, result) {
+  items[index].then(function(value) {
+    values[index] = value;
+    remaining[0] = remaining[0] - 1;
+    if (remaining[0] == 0) {
+      _settle(result, "fulfilled", values);
+    }
+  }).catch(function(reason) {
+    _settle(result, "rejected", reason);
+  });
+}
+
+// Resolves with the list of values when every promise resolves; rejects on
+// the first rejection.
+function all(items) {
+  let result = _makePromise();
+  if (len(items) == 0) {
+    _settle(result, "fulfilled", []);
+    return result;
+  }
+  let values = [];
+  for i in range(0, len(items)) {
+    push(values, nil);
+  }
+  let remaining = [len(items)];
+  for i in range(0, len(items)) {
+    _allAt(items, i, values, remaining, result);
+  }
+  return result;
+}
+
+// Settles like the first promise that settles.
+function race(items) {
+  let result = _makePromise();
+  for item in items {
+    item.then(function(value) {
+      _settle(result, "fulfilled", value);
+    }).catch(function(reason) {
+      _settle(result, "rejected", reason);
+    });
+  }
+  return result;
+}
+
+// ------------------------------- timers ------------------------------------
+
+function _schedule(callback, delay, interval) {
+  let task = {
+    id: _nextId,
+    due: clock() + delay,
+    callback: callback,
+    interval: interval,
+    cancelled: false,
+  };
+  _nextId += 1;
+  push(_tasks, task);
+  return {
+    id: task.id,
+    clear: function() {
+      task.cancelled = true;
+    },
+  };
+}
+
+function setTimeout(callback, delay) {
+  return _schedule(callback, delay, nil);
+}
+
+function setInterval(callback, delay) {
+  if (delay < 1) {
+    delay = 1;
+  }
+  return _schedule(callback, delay, delay);
+}
+
+// A promise resolving with nil after the given number of milliseconds.
+function delay(milliseconds) {
+  let target = _makePromise();
+  setTimeout(function() {
+    _settle(target, "fulfilled", nil);
+  }, milliseconds);
+  return target;
+}
+
+// Number of queued callbacks and timers.
+function pending() {
+  return len(_tasks);
+}
+
+function _step() {
+  let best = 0;
+  for i in range(1, len(_tasks)) {
+    if (_tasks[i].due < _tasks[best].due) {
+      best = i;
+    }
+  }
+  let task = _tasks[best];
+  let wait = task.due - clock();
+  if (wait > 0) {
+    sleep(wait);
+  }
+  let remaining = [];
+  for i in range(0, len(_tasks)) {
+    if (i != best) {
+      push(remaining, _tasks[i]);
+    }
+  }
+  _tasks = remaining;
+  if (task.cancelled) {
+    return;
+  }
+  task.callback();
+  if (task.interval != nil and not task.cancelled) {
+    task.due = clock() + task.interval;
+    push(_tasks, task);
+  }
+}
+
+// Runs every queued callback and timer, sleeping between them. An interval
+// that is never cleared keeps this loop running forever.
+function run() {
+  while (len(_tasks) > 0) {
+    _step();
+  }
+}

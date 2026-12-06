@@ -1,0 +1,151 @@
+// A memory arena: one budget, many allocations, free-list reuse.
+//
+//   let arena = import("arena");
+//
+//   let pool = arena.create(1024);
+//   let block = arena.alloc(pool, 256);
+//   print(arena.stats(pool).used);       // 256
+//   arena.free(pool, block);
+//   print(arena.remaining(pool));        // 1024
+//
+// This is bookkeeping, not native memory: it enforces a byte budget for
+// whatever the program tracks (buffers, uploads, caches) and reports usage.
+// The runtime itself is garbage collected and has no heap cap.
+
+function create(capacity) {
+  let size = int(capacity);
+  if (size <= 0) {
+    error("arena.create: capacity must be positive");
+  }
+  return {
+    capacity: size,
+    used: 0,
+    peak: 0,
+    nextId: 1,
+    segments: [{id: 0, offset: 0, size: size, used: false}]
+  };
+}
+
+function capacity(arena) {
+  return arena.capacity;
+}
+
+function used(arena) {
+  return arena.used;
+}
+
+function remaining(arena) {
+  return arena.capacity - arena.used;
+}
+
+function stats(arena) {
+  let blocks = 0;
+  for segment in arena.segments {
+    if (segment.used) {
+      blocks += 1;
+    }
+  }
+  return {
+    capacity: arena.capacity,
+    used: arena.used,
+    remaining: arena.capacity - arena.used,
+    peak: arena.peak,
+    blocks: blocks
+  };
+}
+
+// First fit allocation. Returns {id, offset, size} or nil when the arena is
+// too small.
+function tryAlloc(arena, size) {
+  let wanted = int(size);
+  if (wanted <= 0) {
+    error("arena: allocation size must be positive");
+  }
+  let index = 0;
+  while (index < len(arena.segments)) {
+    let segment = arena.segments[index];
+    if (not segment.used and segment.size >= wanted) {
+      let id = arena.nextId;
+      arena.nextId += 1;
+      if (segment.size == wanted) {
+        segment.id = id;
+        segment.used = true;
+      } else {
+        let tail = {
+          id: 0,
+          offset: segment.offset + wanted,
+          size: segment.size - wanted,
+          used: false
+        };
+        segment.id = id;
+        segment.size = wanted;
+        segment.used = true;
+        insert(arena.segments, index + 1, tail);
+      }
+      arena.used += wanted;
+      if (arena.used > arena.peak) {
+        arena.peak = arena.used;
+      }
+      return {id: id, offset: segment.offset, size: wanted};
+    }
+    index += 1;
+  }
+  return nil;
+}
+
+// Like tryAlloc, but raises an error when the arena is full.
+function alloc(arena, size) {
+  let block = tryAlloc(arena, size);
+  if (block == nil) {
+    error("arena: out of memory (requested " + str(size) +
+          ", remaining " + str(remaining(arena)) + ")");
+  }
+  return block;
+}
+
+// Release a block and merge neighboring free segments. Returns true when the
+// block belonged to the arena.
+function free(arena, block) {
+  if (block == nil) {
+    return false;
+  }
+  for segment in arena.segments {
+    if (segment.used and segment.id == block.id) {
+      segment.used = false;
+      segment.id = 0;
+      arena.used -= segment.size;
+      _coalesce(arena);
+      return true;
+    }
+  }
+  return false;
+}
+
+function _coalesce(arena) {
+  let result = [];
+  let previous = nil;
+  for segment in arena.segments {
+    if (segment.used) {
+      push(result, segment);
+      previous = segment;
+    } else if (previous != nil and not previous.used) {
+      previous.size += segment.size;
+    } else {
+      push(result, segment);
+      previous = segment;
+    }
+  }
+  arena.segments = result;
+}
+
+// Free everything; the peak stays as a high-water mark.
+function reset(arena) {
+  arena.segments = [{id: 0, offset: 0, size: arena.capacity, used: false}];
+  arena.used = 0;
+  return arena;
+}
+
+function resetPeak(arena) {
+  arena.peak = arena.used;
+  return arena;
+}

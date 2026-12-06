@@ -1,0 +1,74 @@
+// A least-recently-used cache.
+//
+//   let lru = import("lru");
+//
+//   let cache = lru.create(2);
+//   cache.set("a", 1).set("b", 2);
+//   cache.get("a");        // 1, and "a" becomes the most recent
+//   cache.set("c", 3);     // evicts "b"
+//   print(cache.keys());   // ["a", "c"]
+//   print(cache.size());   // 2
+//   print(cache.evict());  // {key: "a", value: 1}
+//
+// Keys are stored by their string form. get() returns nil for a missing
+// key; evict() removes the least recently used entry and returns
+// {key, value}, or nil when the cache is empty. keys() lists entries from
+// least to most recently used.
+
+function create(capacity) {
+  let limit = int(capacity);
+  if (limit < 1) {
+    error("lru: capacity must be positive");
+  }
+  let entries = {};
+  let order = [];
+
+  let touch = function(key) {
+    let next = [];
+    for item in order {
+      if (item != key) {
+        push(next, item);
+      }
+    }
+    push(next, key);
+    order = next;
+  };
+
+  let cache = {
+    capacity: limit,
+    get: function(key) {
+      let text = str(key);
+      if (not has(entries, text)) {
+        return nil;
+      }
+      touch(text);
+      return entries[text];
+    },
+    set: function(key, value) {
+      let text = str(key);
+      entries[text] = value;
+      touch(text);
+      if (len(order) > limit) {
+        cache.evict();
+      }
+      return cache;
+    },
+    size: function() {
+      return len(entries);
+    },
+    evict: function() {
+      if (len(order) == 0) {
+        return nil;
+      }
+      let key = order[0];
+      let value = entries[key];
+      delete(entries, key);
+      order = slice(order, 1, len(order));
+      return {key: key, value: value};
+    },
+    keys: function() {
+      return slice(order, 0, len(order));
+    },
+  };
+  return cache;
+}

@@ -1,0 +1,310 @@
+// AES-128/192/256: single blocks and CBC mode with PKCS#7 padding.
+//
+//   let aes = import("aes");
+//   let key = "0123456789abcdef0123456789abcdef";
+//   let iv = "fedcba9876543210fedcba9876543210";
+//   let cipher = aes.encryptCbc("gooning in secret", key, iv);
+//   print(aes.decryptCbc(cipher, key, iv));
+//
+// Ciphertexts are raw byte strings. Encode them with the base64 module
+// (base64Encode or hexEncode) before storing or showing them.
+
+let bits = import("_bits");
+
+// The S-box was generated with GOON itself (GF(2^8) inverses + affine map).
+const _SBOX = [
+  99, 124, 119, 123, 242, 107, 111, 197, 48, 1, 103, 43, 254, 215, 171, 118,
+  202, 130, 201, 125, 250, 89, 71, 240, 173, 212, 162, 175, 156, 164, 114, 192,
+  183, 253, 147, 38, 54, 63, 247, 204, 52, 165, 229, 241, 113, 216, 49, 21,
+  4, 199, 35, 195, 24, 150, 5, 154, 7, 18, 128, 226, 235, 39, 178, 117,
+  9, 131, 44, 26, 27, 110, 90, 160, 82, 59, 214, 179, 41, 227, 47, 132,
+  83, 209, 0, 237, 32, 252, 177, 91, 106, 203, 190, 57, 74, 76, 88, 207,
+  208, 239, 170, 251, 67, 77, 51, 133, 69, 249, 2, 127, 80, 60, 159, 168,
+  81, 163, 64, 143, 146, 157, 56, 245, 188, 182, 218, 33, 16, 255, 243, 210,
+  205, 12, 19, 236, 95, 151, 68, 23, 196, 167, 126, 61, 100, 93, 25, 115,
+  96, 129, 79, 220, 34, 42, 144, 136, 70, 238, 184, 20, 222, 94, 11, 219,
+  224, 50, 58, 10, 73, 6, 36, 92, 194, 211, 172, 98, 145, 149, 228, 121,
+  231, 200, 55, 109, 141, 213, 78, 169, 108, 86, 244, 234, 101, 122, 174, 8,
+  186, 120, 37, 46, 28, 166, 180, 198, 232, 221, 116, 31, 75, 189, 139, 138,
+  112, 62, 181, 102, 72, 3, 246, 14, 97, 53, 87, 185, 134, 193, 29, 158,
+  225, 248, 152, 17, 105, 217, 142, 148, 155, 30, 135, 233, 206, 85, 40, 223,
+  140, 161, 137, 13, 191, 230, 66, 104, 65, 153, 45, 15, 176, 84, 187, 22,
+];
+
+const _RCON = [1, 2, 4, 8, 16, 32, 64, 128, 27, 54];
+
+function _buildInverse() {
+  let table = [];
+  for i in range(0, 256) {
+    push(table, 0);
+  }
+  for i in range(0, 256) {
+    table[_SBOX[i]] = i;
+  }
+  return table;
+}
+
+const _INV_SBOX = _buildInverse();
+
+function _xtime(x) {
+  let reduced = 0;
+  if (x >= 128) {
+    reduced = 27;
+  }
+  return bits.xor8((x * 2) % 256, reduced);
+}
+
+function _gmul(a, b) {
+  let result = 0;
+  let x = a;
+  let y = b;
+  while (y > 0) {
+    if (y % 2 == 1) {
+      result = bits.xor8(result, x);
+    }
+    x = _xtime(x);
+    y = floor(y / 2);
+  }
+  return result;
+}
+
+function _xor4(a, b, c, d) {
+  return bits.xor8(bits.xor8(a, b), bits.xor8(c, d));
+}
+
+function _keyBytes(key) {
+  let bytes = bits.bytesOf(key);
+  if (len(bytes) != 16 and len(bytes) != 24 and len(bytes) != 32) {
+    error("AES keys must be 16, 24 or 32 bytes, got " + str(len(bytes)));
+  }
+  return bytes;
+}
+
+function _blockBytes(block) {
+  let bytes = bits.bytesOf(block);
+  if (len(bytes) != 16) {
+    error("AES blocks must be 16 bytes, got " + str(len(bytes)));
+  }
+  return bytes;
+}
+
+function _rotWord(word) {
+  return [word[1], word[2], word[3], word[0]];
+}
+
+function _subWord(word) {
+  let result = [];
+  for byte in word {
+    push(result, _SBOX[byte]);
+  }
+  return result;
+}
+
+function _xorWords(left, right) {
+  let result = [];
+  for i in range(0, len(left)) {
+    push(result, bits.xor8(left[i], right[i]));
+  }
+  return result;
+}
+
+function _roundKeys(keyBytes) {
+  let nk = len(keyBytes) / 4;
+  let rounds = nk + 6;
+  let total = 4 * (rounds + 1);
+  let words = [];
+  for i in range(0, nk) {
+    push(words, [keyBytes[4 * i], keyBytes[4 * i + 1], keyBytes[4 * i + 2], keyBytes[4 * i + 3]]);
+  }
+  let rconIndex = 0;
+  for i in range(nk, total) {
+    let temp = slice(words[i - 1], 0, 4);
+    if (i % nk == 0) {
+      temp = _subWord(_rotWord(temp));
+      temp[0] = bits.xor8(temp[0], _RCON[rconIndex]);
+      rconIndex += 1;
+    } else if (nk > 6 and i % nk == 4) {
+      temp = _subWord(temp);
+    }
+    push(words, _xorWords(words[i - nk], temp));
+  }
+  let keys = [];
+  for round in range(0, rounds + 1) {
+    let key = [];
+    for column in range(0, 4) {
+      for byte in words[round * 4 + column] {
+        push(key, byte);
+      }
+    }
+    push(keys, key);
+  }
+  return keys;
+}
+
+function _addRoundKey(state, key) {
+  let result = [];
+  for i in range(0, 16) {
+    push(result, bits.xor8(state[i], key[i]));
+  }
+  return result;
+}
+
+function _subBytes(state) {
+  let result = [];
+  for byte in state {
+    push(result, _SBOX[byte]);
+  }
+  return result;
+}
+
+function _invSubBytes(state) {
+  let result = [];
+  for byte in state {
+    push(result, _INV_SBOX[byte]);
+  }
+  return result;
+}
+
+function _shiftRows(state, inverse) {
+  let result = [];
+  for i in range(0, 16) {
+    push(result, 0);
+  }
+  for row in range(0, 4) {
+    for column in range(0, 4) {
+      let source = column + row;
+      if (inverse) {
+        source = column - row + 4;
+      }
+      result[row + 4 * column] = state[row + 4 * (source % 4)];
+    }
+  }
+  return result;
+}
+
+function _mixColumns(state, inverse) {
+  let result = slice(state, 0, 16);
+  for column in range(0, 4) {
+    let a0 = state[4 * column];
+    let a1 = state[4 * column + 1];
+    let a2 = state[4 * column + 2];
+    let a3 = state[4 * column + 3];
+    if (inverse) {
+      result[4 * column] = _xor4(_gmul(a0, 14), _gmul(a1, 11), _gmul(a2, 13), _gmul(a3, 9));
+      result[4 * column + 1] = _xor4(_gmul(a0, 9), _gmul(a1, 14), _gmul(a2, 11), _gmul(a3, 13));
+      result[4 * column + 2] = _xor4(_gmul(a0, 13), _gmul(a1, 9), _gmul(a2, 14), _gmul(a3, 11));
+      result[4 * column + 3] = _xor4(_gmul(a0, 11), _gmul(a1, 13), _gmul(a2, 9), _gmul(a3, 14));
+    } else {
+      result[4 * column] = _xor4(_gmul(a0, 2), _gmul(a1, 3), a2, a3);
+      result[4 * column + 1] = _xor4(a0, _gmul(a1, 2), _gmul(a2, 3), a3);
+      result[4 * column + 2] = _xor4(a0, a1, _gmul(a2, 2), _gmul(a3, 3));
+      result[4 * column + 3] = _xor4(_gmul(a0, 3), a1, a2, _gmul(a3, 2));
+    }
+  }
+  return result;
+}
+
+function _encryptBlockBytes(block, keys) {
+  let rounds = len(keys) - 1;
+  let state = _addRoundKey(block, keys[0]);
+  for round in range(1, rounds) {
+    state = _subBytes(state);
+    state = _shiftRows(state, false);
+    state = _mixColumns(state, false);
+    state = _addRoundKey(state, keys[round]);
+  }
+  state = _subBytes(state);
+  state = _shiftRows(state, false);
+  return _addRoundKey(state, keys[rounds]);
+}
+
+function _decryptBlockBytes(block, keys) {
+  let rounds = len(keys) - 1;
+  let state = _addRoundKey(block, keys[rounds]);
+  for round in range(rounds - 1, 0, -1) {
+    state = _shiftRows(state, true);
+    state = _invSubBytes(state);
+    state = _addRoundKey(state, keys[round]);
+    state = _mixColumns(state, true);
+  }
+  state = _shiftRows(state, true);
+  state = _invSubBytes(state);
+  return _addRoundKey(state, keys[0]);
+}
+
+// Encrypt one 16-byte block with a 16, 24 or 32 byte key.
+function encryptBlock(block, key) {
+  let keys = _roundKeys(_keyBytes(key));
+  return bits.fromBytes(_encryptBlockBytes(_blockBytes(block), keys));
+}
+
+// Decrypt one 16-byte block.
+function decryptBlock(block, key) {
+  let keys = _roundKeys(_keyBytes(key));
+  return bits.fromBytes(_decryptBlockBytes(_blockBytes(block), keys));
+}
+
+function _pad(bytes) {
+  let missing = 16 - (len(bytes) % 16);
+  let result = slice(bytes, 0, len(bytes));
+  for i in range(0, missing) {
+    push(result, missing);
+  }
+  return result;
+}
+
+function _unpad(bytes) {
+  if (len(bytes) == 0) {
+    error("cannot decrypt an empty ciphertext");
+  }
+  let missing = bytes[len(bytes) - 1];
+  if (missing < 1 or missing > 16 or missing > len(bytes)) {
+    error("invalid padding: wrong key, IV or corrupted data");
+  }
+  for i in range(len(bytes) - missing, len(bytes)) {
+    if (bytes[i] != missing) {
+      error("invalid padding: wrong key, IV or corrupted data");
+    }
+  }
+  return slice(bytes, 0, len(bytes) - missing);
+}
+
+// Encrypt text in CBC mode. The IV must be 16 bytes.
+function encryptCbc(text, key, iv) {
+  let keys = _roundKeys(_keyBytes(key));
+  let previous = _blockBytes(iv);
+  let data = _pad(bits.bytesOf(text));
+  let result = [];
+  for offset in range(0, len(data), 16) {
+    let block = [];
+    for i in range(0, 16) {
+      push(block, bits.xor8(data[offset + i], previous[i]));
+    }
+    let encrypted = _encryptBlockBytes(block, keys);
+    for byte in encrypted {
+      push(result, byte);
+    }
+    previous = encrypted;
+  }
+  return bits.fromBytes(result);
+}
+
+// Decrypt CBC text produced by encryptCbc.
+function decryptCbc(text, key, iv) {
+  let keys = _roundKeys(_keyBytes(key));
+  let previous = _blockBytes(iv);
+  let data = bits.bytesOf(text);
+  if (len(data) == 0 or len(data) % 16 != 0) {
+    error("CBC ciphertext must be a non-zero multiple of 16 bytes");
+  }
+  let result = [];
+  for offset in range(0, len(data), 16) {
+    let block = slice(data, offset, offset + 16);
+    let decrypted = _decryptBlockBytes(block, keys);
+    for i in range(0, 16) {
+      push(result, bits.xor8(decrypted[i], previous[i]));
+    }
+    previous = block;
+  }
+  return bits.fromBytes(_unpad(result));
+}

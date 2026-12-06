@@ -1,0 +1,1012 @@
+// Email addresses, MIME messages and SMTP delivery.
+//
+//   let email = import("email");
+//
+//   let parsed = email.parse("Ada Lovelace <ada@example.com>");
+//   print(parsed.name, parsed.local, parsed.domain);  // Ada Lovelace ada example.com
+//   print(email.validate("ada@example.com"));          // strict RFC-style checks
+//
+//   let raw = email.message({
+//     from: "Ada <ada@example.com>",
+//     to: ["bob@example.com", "Carol <carol@example.com>"],
+//     subject: "Hello",
+//     text: "Hi Bob!",
+//   });
+//
+//   email.send({
+//     from: "ada@example.com",
+//     to: "bob@example.com",
+//     subject: "Hello",
+//     text: "Hi Bob!",
+//     smtp: {host: "smtp.example.com", port: 587, user: "ada", password: "secret"},
+//   });
+//
+// parse() is lenient about the envelope syntax (display names, quoted local
+// parts, comments, domain literals) but returns nil for anything malformed.
+// validate() is the strict, server-side check: length limits, dot-atom local
+// parts, hostname labels, and IPv4/IPv6 domain literals. It is deeper than
+// validation.isEmail, which only looks for one "@" and a dot.
+//
+// SMTP delivery shells out to curl, because GOON has no raw socket builtin.
+// curl speaks plain SMTP, STARTTLS (--ssl-reqd) and implicit TLS (smtps://),
+// and handles authentication. Pass a custom `runner(command, arguments)` in
+// the smtp options to replace exec() (useful in tests). Message bodies are
+// sent as 7bit when pure ASCII and base64 otherwise; attachments are base64.
+
+let _base64 = import("base64");
+let _datetime = import("datetime");
+let _fs = import("fs");
+
+// ------------------------------ characters --------------------------------
+
+function _isControl(ch) {
+  let code = ord(ch);
+  return code < 32 or code == 127;
+}
+
+function _hasControl(text) {
+  for ch in text {
+    if (_isControl(ch)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function _isAscii(text) {
+  for ch in text {
+    if (ord(ch) > 127) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function _isLetter(ch) {
+  return (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z");
+}
+
+function _isDigit(ch) {
+  return ch >= "0" and ch <= "9";
+}
+
+function _isAlnum(ch) {
+  return _isLetter(ch) or _isDigit(ch);
+}
+
+function _isAtomChar(ch) {
+  if (_isAlnum(ch)) {
+    return true;
+  }
+  return contains("!#$%&'*+-/=?^_`{|}~", ch);
+}
+
+function _allDigits(text) {
+  if (len(text) == 0) {
+    return false;
+  }
+  for ch in text {
+    if (not _isDigit(ch)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function _pad2(value) {
+  let number = int(value);
+  if (number < 10) {
+    return "0" + str(number);
+  }
+  return str(number);
+}
+
+// UTF-8 bytes of text as code points 0-255, so base64 can encode them.
+function _utf8(text) {
+  let result = "";
+  for ch in text {
+    let code = ord(ch);
+    if (code < 128) {
+      result += ch;
+    } else if (code < 2048) {
+      result += chr(192 + int(code / 64));
+      result += chr(128 + code % 64);
+    } else if (code < 65536) {
+      result += chr(224 + int(code / 4096));
+      result += chr(128 + int(code / 64) % 64);
+      result += chr(128 + code % 64);
+    } else {
+      result += chr(240 + int(code / 262144));
+      result += chr(128 + int(code / 4096) % 64);
+      result += chr(128 + int(code / 64) % 64);
+      result += chr(128 + code % 64);
+    }
+  }
+  return result;
+}
+
+function _crlf(text) {
+  let value = replace(text, "\r\n", "\n");
+  value = replace(value, "\r", "\n");
+  return replace(value, "\n", "\r\n");
+}
+
+function _wrap(text, width) {
+  let lines = [];
+  let i = 0;
+  while (i < len(text)) {
+    push(lines, slice(text, i, i + width));
+    i += width;
+  }
+  return join(lines, "\r\n");
+}
+
+// ----------------------------- address parsing ----------------------------
+
+// Removes RFC 5322 comments "(...)" while leaving quoted strings untouched.
+function _stripComments(text) {
+  let result = "";
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  for ch in text {
+    if (escaped) {
+      if (depth == 0) {
+        result += ch;
+      }
+      escaped = false;
+      continue;
+    }
+    if (ch == "\\") {
+      if (depth == 0) {
+        result += ch;
+      }
+      escaped = true;
+      continue;
+    }
+    if (ch == "\"" and depth == 0) {
+      quoted = not quoted;
+      result += ch;
+      continue;
+    }
+    if (not quoted) {
+      if (ch == "(") {
+        depth += 1;
+        continue;
+      }
+      if (ch == ")" and depth > 0) {
+        depth -= 1;
+        continue;
+      }
+    }
+    if (depth == 0) {
+      result += ch;
+    }
+  }
+  return result;
+}
+
+// Splits a list on commas or semicolons outside quotes, angles and brackets.
+function _splitList(text) {
+  let parts = [];
+  let current = "";
+  let quoted = false;
+  let angle = false;
+  let bracket = false;
+  let escaped = false;
+  for ch in text {
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch == "\\") {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch == "\"" and not angle) {
+      quoted = not quoted;
+      current += ch;
+      continue;
+    }
+    if (not quoted) {
+      if (ch == "<") {
+        angle = true;
+      } else if (ch == ">") {
+        angle = false;
+      } else if (ch == "[") {
+        bracket = true;
+      } else if (ch == "]") {
+        bracket = false;
+      } else if ((ch == "," or ch == ";") and not angle and not bracket) {
+        push(parts, current);
+        current = "";
+        continue;
+      }
+    }
+    current += ch;
+  }
+  push(parts, current);
+  return parts;
+}
+
+function _unescape(text) {
+  let result = "";
+  let escaped = false;
+  for ch in text {
+    if (escaped) {
+      result += ch;
+      escaped = false;
+    } else if (ch == "\\") {
+      escaped = true;
+    } else {
+      result += ch;
+    }
+  }
+  return result;
+}
+
+function _displayName(text) {
+  let value = trim(text);
+  if (len(value) >= 2 and value[0] == "\"" and value[len(value) - 1] == "\"") {
+    return _unescape(slice(value, 1, len(value) - 1));
+  }
+  return value;
+}
+
+function _splitAddress(address) {
+  if (startsWith(address, "\"")) {
+    let i = 1;
+    let escaped = false;
+    while (i < len(address)) {
+      let ch = address[i];
+      if (escaped) {
+        escaped = false;
+      } else if (ch == "\\") {
+        escaped = true;
+      } else if (ch == "\"") {
+        break;
+      }
+      i += 1;
+    }
+    if (i >= len(address) or address[i] != "\"") {
+      return nil;
+    }
+    if (i + 1 >= len(address) or address[i + 1] != "@") {
+      return nil;
+    }
+    return {
+      local: slice(address, 0, i + 1),
+      localInner: slice(address, 1, i),
+      domain: slice(address, i + 2, len(address)),
+    };
+  }
+  let at = indexOf(address, "@");
+  if (at < 0) {
+    return nil;
+  }
+  if (indexOf(slice(address, at + 1, len(address)), "@") >= 0) {
+    return nil;
+  }
+  return {
+    local: slice(address, 0, at),
+    localInner: slice(address, 0, at),
+    domain: slice(address, at + 1, len(address)),
+  };
+}
+
+// Parses one mailbox: "Name <local@domain>", "<local@domain>", or
+// "local@domain". Returns {name, address, local, domain} or nil.
+function parse(text) {
+  if (text == nil) {
+    return nil;
+  }
+  let value = trim(_stripComments(str(text)));
+  if (len(value) == 0 or _hasControl(value)) {
+    return nil;
+  }
+
+  let less = -1;
+  let greater = -1;
+  let quoted = false;
+  let escaped = false;
+  for i in range(0, len(value)) {
+    let ch = value[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch == "\\") {
+      escaped = true;
+      continue;
+    }
+    if (ch == "\"") {
+      quoted = not quoted;
+      continue;
+    }
+    if (not quoted) {
+      if (ch == "<" and less < 0) {
+        less = i;
+      } else if (ch == ">" and less >= 0) {
+        greater = i;
+        break;
+      }
+    }
+  }
+
+  let namePart = "";
+  let addressPart = value;
+  if (less >= 0) {
+    if (greater < less) {
+      return nil;
+    }
+    if (len(trim(slice(value, greater + 1, len(value)))) > 0) {
+      return nil;
+    }
+    namePart = slice(value, 0, less);
+    addressPart = slice(value, less + 1, greater);
+  }
+
+  let address = trim(addressPart);
+  if (len(address) >= 2 and address[0] == "<" and address[len(address) - 1] == ">") {
+    address = trim(slice(address, 1, len(address) - 1));
+  }
+  if (len(address) == 0) {
+    return nil;
+  }
+
+  let parts = _splitAddress(address);
+  if (parts == nil) {
+    return nil;
+  }
+  let local = parts.local;
+  let localInner = parts.localInner;
+  let domain = lower(trim(parts.domain));
+  if (len(localInner) == 0 or len(domain) == 0 or contains(domain, "@")) {
+    return nil;
+  }
+  if (contains(domain, " ") or contains(domain, "\t")) {
+    return nil;
+  }
+  if (startsWith(domain, "[")) {
+    if (not endsWith(domain, "]") or len(domain) < 3) {
+      return nil;
+    }
+  } else if (contains(domain, "[") or contains(domain, "]") or contains(domain, "<") or contains(domain, ">")) {
+    return nil;
+  }
+
+  let name = _displayName(namePart);
+  return {
+    name: name,
+    address: local + "@" + domain,
+    local: _unescape(localInner),
+    domain: domain,
+  };
+}
+
+// Parses a comma/semicolon separated list. Invalid entries are nil, so the
+// result always has the same positions as the input segments.
+function parseList(text) {
+  let result = [];
+  if (text == nil) {
+    return result;
+  }
+  for part in _splitList(_stripComments(str(text))) {
+    if (len(trim(part)) == 0) {
+      continue;
+    }
+    push(result, parse(part));
+  }
+  return result;
+}
+
+function _validIpv4(text) {
+  let labels = split(text, ".");
+  if (len(labels) != 4) {
+    return false;
+  }
+  for label in labels {
+    if (not _allDigits(label) or len(label) > 3) {
+      return false;
+    }
+    let value = num(label);
+    if (value < 0 or value > 255) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function _validIpv6(text) {
+  let value = text;
+  if (startsWith(lower(value), "ipv6:")) {
+    value = slice(value, 5, len(value));
+  }
+  if (len(value) == 0 or not contains(value, ":")) {
+    return false;
+  }
+  let groups = 0;
+  for ch in value {
+    if (ch == ":") {
+      groups += 1;
+    } else if (ch != "." and not _isHex(ch)) {
+      return false;
+    }
+  }
+  return groups >= 2;
+}
+
+function _isHex(ch) {
+  return _isDigit(ch) or (lower(ch) >= "a" and lower(ch) <= "f");
+}
+
+function _validDomainLiteral(domain) {
+  if (not startsWith(domain, "[") or not endsWith(domain, "]")) {
+    return false;
+  }
+  let inner = slice(domain, 1, len(domain) - 1);
+  if (startsWith(lower(inner), "ipv6:")) {
+    return _validIpv6(inner);
+  }
+  if (contains(inner, ":")) {
+    return _validIpv6(inner);
+  }
+  return _validIpv4(inner);
+}
+
+function _validLocal(local, quoted) {
+  if (len(local) == 0 or len(local) > 64) {
+    return false;
+  }
+  if (quoted) {
+    return not _hasControl(local);
+  }
+  if (startsWith(local, ".") or endsWith(local, ".") or contains(local, "..")) {
+    return false;
+  }
+  for ch in local {
+    if (ch != "." and not _isAtomChar(ch)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Strict, server-side validation: lengths, dot-atom rules, hostname labels
+// and IP literals. Rejects addresses a mail server would refuse.
+function validate(text) {
+  let record = parse(text);
+  if (record == nil) {
+    return false;
+  }
+  if (len(record.address) > 254) {
+    return false;
+  }
+  let quoted = startsWith(record.address, "\"");
+  if (not _validLocal(record.local, quoted)) {
+    return false;
+  }
+
+  let domain = record.domain;
+  if (startsWith(domain, "[")) {
+    return _validDomainLiteral(domain);
+  }
+  if (len(domain) > 255) {
+    return false;
+  }
+  let labels = split(domain, ".");
+  if (len(labels) < 2) {
+    return false;
+  }
+  for label in labels {
+    if (len(label) == 0 or len(label) > 63) {
+      return false;
+    }
+    if (startsWith(label, "-") or endsWith(label, "-")) {
+      return false;
+    }
+    for ch in label {
+      if (not _isAlnum(ch) and ch != "-") {
+        return false;
+      }
+    }
+  }
+  let tld = labels[len(labels) - 1];
+  if (len(tld) < 2) {
+    return false;
+  }
+  if (_allDigits(tld)) {
+    return false;
+  }
+  return true;
+}
+
+// Canonical lowercase-domain form, or nil when the address cannot be parsed.
+function normalize(text) {
+  let record = parse(text);
+  if (record == nil) {
+    return nil;
+  }
+  return record.address;
+}
+
+function _needsQuote(text) {
+  for ch in text {
+    if (contains("()<>[]:;@\\,.\"", ch)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function _quoteName(text) {
+  if (not _needsQuote(text)) {
+    return text;
+  }
+  let escaped = replace(text, "\\", "\\\\");
+  escaped = replace(escaped, "\"", "\\\"");
+  return "\"" + escaped + "\"";
+}
+
+// Formats a record from parse() back into "Name <address>" form.
+function format(record) {
+  if (record == nil or record.address == nil or len(record.address) == 0) {
+    return "";
+  }
+  if (record.name == nil or len(record.name) == 0) {
+    return record.address;
+  }
+  return _quoteName(record.name) + " <" + record.address + ">";
+}
+
+// ------------------------------ MIME messages -----------------------------
+
+function _now() {
+  return int(clock() / 1000);
+}
+
+function _rfc2822(timestamp) {
+  let parts = _datetime.dateParts(timestamp);
+  let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  let index = (floor(timestamp / 86400) + 4) % 7;
+  index = (index + 7) % 7;
+  return days[index] + ", " + _pad2(parts.day) + " " + months[parts.month - 1] +
+    " " + str(int(parts.year)) + " " + _pad2(parts.hour) + ":" +
+    _pad2(parts.minute) + ":" + _pad2(parts.second) + " +0000";
+}
+
+function _boundary() {
+  return "=_goon_" + str(int(clock())) + "_" + str(int(random() * 1000000000));
+}
+
+function _messageId(from, stamp) {
+  let domain = from.domain;
+  if (startsWith(domain, "[")) {
+    domain = "goon.local";
+  }
+  return "<" + str(int(stamp)) + "." + str(int(random() * 1000000)) + "." +
+    str(int(clock())) + "@" + domain + ">";
+}
+
+function _encodeWords(text) {
+  let words = [];
+  let chunk = "";
+  for ch in text {
+    let candidate = chunk + ch;
+    let encoded = _base64.base64Encode(_utf8(candidate));
+    if (len(encoded) > 45 and len(chunk) > 0) {
+      push(words, "=?UTF-8?B?" + _base64.base64Encode(_utf8(chunk)) + "?=");
+      chunk = ch;
+    } else {
+      chunk = candidate;
+    }
+  }
+  if (len(chunk) > 0) {
+    push(words, "=?UTF-8?B?" + _base64.base64Encode(_utf8(chunk)) + "?=");
+  }
+  return words;
+}
+
+function _fold(line) {
+  if (len(line) <= 78) {
+    return line;
+  }
+  let result = "";
+  let current = "";
+  for word in split(line, " ") {
+    if (len(current) == 0) {
+      current = word;
+    } else if (len(current) + 1 + len(word) <= 78) {
+      current += " " + word;
+    } else {
+      result += current + "\r\n ";
+      current = word;
+    }
+  }
+  return result + current;
+}
+
+function _header(name, value) {
+  let text = str(value);
+  if (len(name) == 0) {
+    error("email: header name must not be empty");
+  }
+  for ch in name {
+    if (not _isAlnum(ch) and ch != "-") {
+      error("email: invalid header name '" + name + "'");
+    }
+  }
+  if (contains(text, "\r") or contains(text, "\n")) {
+    error("email: header '" + name + "' must not contain line breaks");
+  }
+  return _fold(name + ": " + text);
+}
+
+function _subjectHeader(value) {
+  if (_isAscii(value)) {
+    return _header("Subject", value);
+  }
+  return _header("Subject", join(_encodeWords(value), " "));
+}
+
+function _oneAddress(value, field) {
+  let record = nil;
+  if (type(value) == "map") {
+    if (has(value, "address")) {
+      record = parse(value.address);
+      if (record != nil and has(value, "name") and value.name != nil) {
+        record.name = str(value.name);
+      }
+    }
+  } else {
+    record = parse(str(value));
+  }
+  if (record == nil) {
+    error("email: invalid " + field + " address '" + str(value) + "'");
+  }
+  return record;
+}
+
+function _addresses(value, field) {
+  let result = [];
+  if (value == nil) {
+    return result;
+  }
+  if (type(value) == "list") {
+    for item in value {
+      push(result, _oneAddress(item, field));
+    }
+    return result;
+  }
+  if (type(value) == "map") {
+    push(result, _oneAddress(value, field));
+    return result;
+  }
+  if (contains(str(value), "@")) {
+    for part in _splitList(str(value)) {
+      if (len(trim(part)) == 0) {
+        continue;
+      }
+      push(result, _oneAddress(part, field));
+    }
+    return result;
+  }
+  push(result, _oneAddress(value, field));
+  return result;
+}
+
+function _formatHeaderAddress(record) {
+  if (record.name != nil and len(record.name) > 0 and not _isAscii(record.name)) {
+    return join(_encodeWords(record.name), " ") + " <" + record.address + ">";
+  }
+  return format(record);
+}
+
+function _addressHeader(name, records) {
+  let parts = [];
+  for record in records {
+    push(parts, _formatHeaderAddress(record));
+  }
+  return _header(name, join(parts, ", "));
+}
+
+function _contentPart(contentType, body) {
+  let text = str(body);
+  let header = "Content-Type: " + contentType + "; charset=UTF-8\r\n";
+  if (_isAscii(text)) {
+    return header + "Content-Transfer-Encoding: 7bit\r\n\r\n" + _crlf(text);
+  }
+  return header + "Content-Transfer-Encoding: base64\r\n\r\n" +
+    _wrap(_base64.base64Encode(_utf8(text)), 76);
+}
+
+function _bodyPart(text, html) {
+  if (text != nil and html != nil) {
+    let boundary = _boundary();
+    return "Content-Type: multipart/alternative; boundary=\"" + boundary + "\"\r\n\r\n" +
+      _multipart(boundary, [_contentPart("text/plain", text), _contentPart("text/html", html)]);
+  }
+  if (html != nil) {
+    return _contentPart("text/html", html);
+  }
+  if (text != nil) {
+    return _contentPart("text/plain", text);
+  }
+  return _contentPart("text/plain", "");
+}
+
+function _multipart(boundary, parts) {
+  let result = "";
+  for part in parts {
+    result += "--" + boundary + "\r\n" + part + "\r\n";
+  }
+  return result + "--" + boundary + "--\r\n";
+}
+
+function _attachmentPart(attachment) {
+  let filename = "attachment";
+  if (has(attachment, "filename") and attachment.filename != nil) {
+    filename = str(attachment.filename);
+  }
+  let contentType = "application/octet-stream";
+  if (has(attachment, "contentType") and attachment.contentType != nil) {
+    contentType = str(attachment.contentType);
+  }
+  let content = "";
+  if (has(attachment, "content") and attachment.content != nil) {
+    content = str(attachment.content);
+  }
+  let safeName = replace(filename, "\"", "'");
+  safeName = replace(safeName, "\r", " ");
+  safeName = replace(safeName, "\n", " ");
+  return "Content-Type: " + contentType + "; name=\"" + safeName + "\"\r\n" +
+    "Content-Transfer-Encoding: base64\r\n" +
+    "Content-Disposition: attachment; filename=\"" + safeName + "\"\r\n\r\n" +
+    _wrap(_base64.base64Encode(_utf8(content)), 76);
+}
+
+// Builds a complete RFC 5322 message. Options: from, to, cc, bcc, subject,
+// text, html, attachments [{filename, content, contentType}], date (Unix
+// seconds), messageId and headers (extra header map). Bcc is used by
+// envelope() but is never written into the message.
+function message(options) {
+  if (options == nil or not has(options, "from")) {
+    error("email.message: options.from is required");
+  }
+  let from = _oneAddress(options.from, "from");
+  let to = _addresses(options.to, "to");
+  let cc = _addresses(options.cc, "cc");
+
+  let common = [];
+  push(common, _addressHeader("From", [from]));
+  if (len(to) > 0) {
+    push(common, _addressHeader("To", to));
+  }
+  if (len(cc) > 0) {
+    push(common, _addressHeader("Cc", cc));
+  }
+  let subject = "";
+  if (has(options, "subject") and options.subject != nil) {
+    subject = str(options.subject);
+  }
+  if (len(subject) > 0) {
+    push(common, _subjectHeader(subject));
+  }
+
+  let stamp = _now();
+  if (has(options, "date") and options.date != nil) {
+    stamp = options.date;
+  }
+  push(common, _header("Date", _rfc2822(stamp)));
+
+  let messageId = nil;
+  if (has(options, "messageId") and options.messageId != nil) {
+    messageId = str(options.messageId);
+  } else {
+    messageId = _messageId(from, stamp);
+  }
+  push(common, _header("Message-ID", messageId));
+  push(common, "MIME-Version: 1.0");
+
+  if (has(options, "headers") and options.headers != nil) {
+    for key in options.headers {
+      push(common, _header(key, options.headers[key]));
+    }
+  }
+
+  let text = nil;
+  let html = nil;
+  if (has(options, "text") and options.text != nil) {
+    text = str(options.text);
+  }
+  if (has(options, "html") and options.html != nil) {
+    html = str(options.html);
+  }
+
+  let body = _bodyPart(text, html);
+  let attachments = [];
+  if (has(options, "attachments") and options.attachments != nil) {
+    attachments = options.attachments;
+  }
+
+  let result = join(common, "\r\n") + "\r\n";
+  if (len(attachments) > 0) {
+    let boundary = _boundary();
+    let parts = [body];
+    for attachment in attachments {
+      push(parts, _attachmentPart(attachment));
+    }
+    result += "Content-Type: multipart/mixed; boundary=\"" + boundary + "\"\r\n\r\n";
+    result += _multipart(boundary, parts);
+  } else {
+    result += body;
+  }
+  if (not endsWith(result, "\r\n")) {
+    result += "\r\n";
+  }
+  return result;
+}
+
+// {from, to} used for SMTP: every recipient (To, Cc and Bcc) is delivered,
+// while Bcc stays out of the message headers.
+function envelope(options) {
+  if (options == nil or not has(options, "from")) {
+    error("email.envelope: options.from is required");
+  }
+  let from = _oneAddress(options.from, "from");
+  let recipients = [];
+  for field in ["to", "cc", "bcc"] {
+    for record in _addresses(options[field], field) {
+      push(recipients, record.address);
+    }
+  }
+  return {from: from.address, to: recipients};
+}
+
+// -------------------------------- SMTP ------------------------------------
+
+function _run(command, arguments) {
+  return exec(command, arguments);
+}
+
+function _defaultPort(tls) {
+  if (tls == "implicit") {
+    return 465;
+  }
+  if (tls == "starttls") {
+    return 587;
+  }
+  return 25;
+}
+
+function _hostText(host) {
+  if (contains(host, ":") and not startsWith(host, "[")) {
+    return "[" + host + "]";
+  }
+  return host;
+}
+
+// Creates an SMTP client. Options: host (required), port, tls ("none",
+// "starttls" or "implicit"), user, password, timeout (seconds), runner.
+// send(raw, {from, to}) writes the message to a temporary file and calls
+// curl through the runner. The runner can be replaced in tests.
+function smtp(options) {
+  if (options == nil or not has(options, "host") or options.host == nil) {
+    error("email.smtp: options.host is required");
+  }
+  let client = {
+    host: str(options.host),
+    port: nil,
+    tls: nil,
+    user: nil,
+    password: nil,
+    timeout: 30,
+    runner: _run,
+  };
+  if (has(options, "port") and options.port != nil) {
+    client.port = options.port;
+  }
+  if (has(options, "tls") and options.tls != nil) {
+    client.tls = str(options.tls);
+    if (client.tls != "none" and client.tls != "starttls" and client.tls != "implicit") {
+      error("email.smtp: tls must be 'none', 'starttls' or 'implicit'");
+    }
+  } else if (client.port == 465) {
+    client.tls = "implicit";
+  } else if (client.port == 587) {
+    client.tls = "starttls";
+  } else {
+    client.tls = "none";
+  }
+  if (client.port == nil) {
+    client.port = _defaultPort(client.tls);
+  }
+  if (has(options, "user")) {
+    client.user = options.user;
+  }
+  if (has(options, "password")) {
+    client.password = options.password;
+  }
+  if (has(options, "timeout") and options.timeout != nil) {
+    client.timeout = options.timeout;
+  }
+  if (has(options, "runner") and options.runner != nil) {
+    client.runner = options.runner;
+  }
+
+  client.arguments = function(letter, path) {
+    let scheme = "smtp";
+    if (client.tls == "implicit") {
+      scheme = "smtps";
+    }
+    let arguments = [
+      "--silent", "--show-error",
+      "--url", scheme + "://" + _hostText(client.host) + ":" + str(int(client.port)),
+      "--mail-from", letter.from,
+      "--upload-file", path,
+      "--connect-timeout", str(int(client.timeout)),
+    ];
+    for recipient in letter.to {
+      push(arguments, "--mail-rcpt");
+      push(arguments, recipient);
+    }
+    if (client.tls == "starttls") {
+      push(arguments, "--ssl-reqd");
+    }
+    if (client.user != nil) {
+      push(arguments, "--user");
+      let password = "";
+      if (client.password != nil) {
+        password = str(client.password);
+      }
+      push(arguments, str(client.user) + ":" + password);
+    }
+    return arguments;
+  };
+
+  client.send = function(raw, letter) {
+    if (letter == nil or letter.from == nil or letter.to == nil or len(letter.to) == 0) {
+      error("email.smtp: send requires an envelope {from, to}");
+    }
+    let envelope = {from: _oneAddress(letter.from, "from").address, to: []};
+    let recipients = letter.to;
+    if (type(recipients) != "list") {
+      recipients = [recipients];
+    }
+    for recipient in recipients {
+      push(envelope.to, _oneAddress(recipient, "to").address);
+    }
+    let path = _fs.tempPath("goon-mail") + ".eml";
+    _fs.write(path, _crlf(raw));
+    let outcome = try(function() {
+      return client.runner("curl", client.arguments(envelope, path));
+    });
+    _fs.remove(path);
+    if (not outcome.ok) {
+      error("email.smtp: delivery failed: " + outcome.error);
+    }
+    return outcome.value;
+  };
+
+  return client;
+}
+
+// One-shot delivery: builds the message, the envelope and the SMTP client
+// from a single options map. Use options.smtp to keep the transport settings
+// separate from the message fields.
+function send(options) {
+  if (options == nil) {
+    error("email.send: options are required");
+  }
+  let raw = message(options);
+  let letter = envelope(options);
+  let transport = options;
+  if (has(options, "smtp") and options.smtp != nil) {
+    transport = options.smtp;
+  }
+  return smtp(transport).send(raw, letter);
+}

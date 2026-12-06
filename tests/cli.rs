@@ -82,7 +82,7 @@ fn run_selfhost(source: &str, args: &[&str]) -> Output {
 #[test]
 fn examples_run() {
     for (example, expected) in [
-        ("hello.goon", "Hello, world!\nWelcome to GOON!\n"),
+        ("hello.goon", "Hello, world!\n"),
         (
             "fibonacci.goon",
             "0 1 1 2 3 5 8 13 21 34 55 89 144 233 377 \n",

@@ -1,8 +1,28 @@
-// Number theory and statistics helpers.
+// Number theory, statistics and numeric helpers.
 //
 //   let m = import("math");
 //   print(m.gcd(12, 18));      // 6
 //   print(m.primes(20));      // [2, 3, 5, 7, 11, 13, 17, 19]
+//   print(m.mod(-1, 3));      // 2
+
+// Builtins re-exported under the math namespace, so every numeric helper is
+// reachable from one module.
+let clamp = clamp;
+let sign = sign;
+let abs = abs;
+let floor = floor;
+let ceil = ceil;
+let trunc = trunc;   // cuts toward zero: trunc(-2.7) == -2
+let sqrt = sqrt;
+let pow = pow;
+let exp = exp;
+let log = log;
+let sin = sin;
+let cos = cos;
+let tan = tan;
+let atan2 = atan2;
+let min = min;
+let max = max;
 
 function gcd(a, b) {
   a = abs(a);
@@ -139,4 +159,34 @@ function percent(part, whole) {
     return 0;
   }
   return part / whole * 100;
+}
+
+// Sum of a list of numbers (0 for an empty list).
+function sum(values) {
+  let total = 0;
+  for value in values {
+    total += value;
+  }
+  return total;
+}
+
+// Product of a list of numbers (1 for an empty list).
+function product(values) {
+  let result = 1;
+  for value in values {
+    result *= value;
+  }
+  return result;
+}
+
+// Mathematical modulo: the result has the sign of the divisor, unlike %.
+function mod(a, b) {
+  if (b == 0) {
+    error("math.mod: division by zero");
+  }
+  let result = a % b;
+  if (result != 0 and ((result < 0) != (b < 0))) {
+    result += b;
+  }
+  return result;
 }

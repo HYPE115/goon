@@ -1,0 +1,220 @@
+// Directed and undirected graphs with traversal and shortest paths.
+//
+//   let graph = import("graph");
+//
+//   let g = graph.create();          // directed; createUndirected() for both ways
+//   g.addEdge("a", "b").addEdge("b", "c").addEdge("a", "c");
+//   print(g.neighbors("a"));         // ["b", "c"]
+//   print(g.dfs("a"));               // ["a", "b", "c"]
+//   print(g.bfs("a"));
+//   print(g.topoSort());
+//   print(g.shortestPath("a", "c"));
+//
+// Nodes are stored by their string form (str(node)). Edges have weight 1
+// unless added with addWeightedEdge; shortestPath runs Dijkstra and needs
+// non-negative weights. topoSort requires a directed, acyclic graph.
+
+function _create(directed) {
+  let adjacency = {};
+
+  let ensure = function(node) {
+    let key = str(node);
+    if (not has(adjacency, key)) {
+      adjacency[key] = [];
+    }
+    return key;
+  };
+
+  let add = function(from, to, weight) {
+    let a = ensure(from);
+    let b = ensure(to);
+    push(adjacency[a], {node: b, weight: weight});
+    if (not directed) {
+      push(adjacency[b], {node: a, weight: weight});
+    }
+  };
+
+  // Kahn's algorithm: the topological order, or nil when there is a cycle.
+  let topological = function() {
+    let indegree = {};
+    for node in adjacency {
+      if (not has(indegree, node)) {
+        indegree[node] = 0;
+      }
+      for edge in adjacency[node] {
+        if (not has(indegree, edge.node)) {
+          indegree[edge.node] = 0;
+        }
+        indegree[edge.node] += 1;
+      }
+    }
+    let ready = [];
+    for node in indegree {
+      if (indegree[node] == 0) {
+        push(ready, node);
+      }
+    }
+    let order = [];
+    while (len(ready) > 0) {
+      let node = ready[0];
+      ready = slice(ready, 1, len(ready));
+      push(order, node);
+      for edge in adjacency[node] {
+        indegree[edge.node] -= 1;
+        if (indegree[edge.node] == 0) {
+          push(ready, edge.node);
+        }
+      }
+    }
+    if (len(order) != len(indegree)) {
+      return nil;
+    }
+    return order;
+  };
+
+  let graph = {
+    directed: directed,
+    addEdge: function(from, to) {
+      add(from, to, 1);
+      return graph;
+    },
+    addWeightedEdge: function(from, to, weight) {
+      add(from, to, weight);
+      return graph;
+    },
+    neighbors: function(node) {
+      let key = str(node);
+      if (not has(adjacency, key)) {
+        return [];
+      }
+      let result = [];
+      for edge in adjacency[key] {
+        push(result, edge.node);
+      }
+      return result;
+    },
+    nodes: function() {
+      let result = [];
+      for key in adjacency {
+        push(result, key);
+      }
+      return sort(result);
+    },
+    dfs: function(start) {
+      let root = str(start);
+      let seen = {};
+      let order = [];
+      let stack = [root];
+      while (len(stack) > 0) {
+        let node = pop(stack);
+        if (has(seen, node)) {
+          continue;
+        }
+        seen[node] = true;
+        push(order, node);
+        if (has(adjacency, node)) {
+          let edges = adjacency[node];
+          for i in range(len(edges) - 1, -1, -1) {
+            push(stack, edges[i].node);
+          }
+        }
+      }
+      return order;
+    },
+    bfs: function(start) {
+      let root = str(start);
+      let seen = {};
+      seen[root] = true;
+      let order = [];
+      let frontier = [root];
+      let head = 0;
+      while (head < len(frontier)) {
+        let node = frontier[head];
+        head += 1;
+        push(order, node);
+        if (has(adjacency, node)) {
+          for edge in adjacency[node] {
+            if (not has(seen, edge.node)) {
+              seen[edge.node] = true;
+              push(frontier, edge.node);
+            }
+          }
+        }
+      }
+      return order;
+    },
+    topoSort: function() {
+      if (not directed) {
+        error("graph: topoSort requires a directed graph");
+      }
+      let order = topological();
+      if (order == nil) {
+        error("graph: cycle detected");
+      }
+      return order;
+    },
+    hasCycle: function() {
+      if (not directed) {
+        return false;
+      }
+      return topological() == nil;
+    },
+    shortestPath: function(from, to) {
+      let start = str(from);
+      let goal = str(to);
+      let distances = {};
+      let previous = {};
+      let visited = {};
+      for node in adjacency {
+        distances[node] = INFINITY;
+      }
+      distances[start] = 0;
+      while (true) {
+        let current = nil;
+        let best = INFINITY;
+        for node in distances {
+          if (not has(visited, node) and distances[node] < best) {
+            best = distances[node];
+            current = node;
+          }
+        }
+        if (current == nil or current == goal) {
+          break;
+        }
+        visited[current] = true;
+        for edge in adjacency[current] {
+          if (edge.weight < 0) {
+            error("graph: shortestPath needs non-negative weights");
+          }
+          let candidate = distances[current] + edge.weight;
+          if (not has(distances, edge.node) or candidate < distances[edge.node]) {
+            distances[edge.node] = candidate;
+            previous[edge.node] = current;
+          }
+        }
+      }
+      if (not has(distances, goal) or distances[goal] == INFINITY) {
+        return nil;
+      }
+      let path = [goal];
+      let node = goal;
+      while (node != start) {
+        if (not has(previous, node)) {
+          return nil;
+        }
+        node = previous[node];
+        push(path, node);
+      }
+      return reverse(path);
+    },
+  };
+  return graph;
+}
+
+function create() {
+  return _create(true);
+}
+
+function createUndirected() {
+  return _create(false);
+}

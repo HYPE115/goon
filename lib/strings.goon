@@ -61,9 +61,9 @@ function title(text) {
 }
 
 function words(text) {
-  let cleaned = replace(replace(replace(text, "\r", " "), "\n", " "), "\t", " ");
+  let cleaned = _replaceAllRaw(_replaceAllRaw(_replaceAllRaw(text, "\r", " "), "\n", " "), "\t", " ");
   let result = [];
-  for part in split(cleaned, " ") {
+  for part in _splitRaw(cleaned, " ") {
     if (len(part) > 0) {
       push(result, part);
     }
@@ -72,7 +72,7 @@ function words(text) {
 }
 
 function lines(text) {
-  return split(replace(text, "\r\n", "\n"), "\n");
+  return _splitRaw(_replaceAllRaw(text, "\r\n", "\n"), "\n");
 }
 
 // Lowercase alphanumeric words, used by the case converters.
@@ -146,11 +146,11 @@ function truncateWith(text, maxLength, suffix) {
 }
 
 function escapeHtml(text) {
-  let result = replace(text, "&", "&amp;");
-  result = replace(result, "<", "&lt;");
-  result = replace(result, ">", "&gt;");
-  result = replace(result, "\"", "&quot;");
-  result = replace(result, "'", "&#39;");
+  let result = _replaceAllRaw(text, "&", "&amp;");
+  result = _replaceAllRaw(result, "<", "&lt;");
+  result = _replaceAllRaw(result, ">", "&gt;");
+  result = _replaceAllRaw(result, "\"", "&quot;");
+  result = _replaceAllRaw(result, "'", "&#39;");
   return result;
 }
 
@@ -180,4 +180,180 @@ function reverseString(text) {
     result = text[i] + result;
   }
   return result;
+}
+
+// ---------------------------- Core operations -------------------------------
+// split, join, startsWith, endsWith, indexOf, replace and trim share their
+// names with GOON builtins. Inside this module the module versions win, so
+// they are implemented by hand and the private helpers are used internally.
+
+function _find(text, needle, from) {
+  if (len(needle) == 0) {
+    return from;
+  }
+  if (from < 0 or from + len(needle) > len(text)) {
+    return -1;
+  }
+  for i in range(from, len(text) - len(needle) + 1) {
+    if (slice(text, i, i + len(needle)) == needle) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function _splitRaw(text, separator) {
+  if (len(separator) == 0) {
+    let chars = [];
+    for i in range(0, len(text)) {
+      push(chars, text[i]);
+    }
+    return chars;
+  }
+  let parts = [];
+  let start = 0;
+  let position = _find(text, separator, 0);
+  while (position >= 0) {
+    push(parts, slice(text, start, position));
+    start = position + len(separator);
+    position = _find(text, separator, start);
+  }
+  push(parts, slice(text, start, len(text)));
+  return parts;
+}
+
+function _replaceAllRaw(text, from, to) {
+  if (len(from) == 0) {
+    return text;
+  }
+  let result = "";
+  let start = 0;
+  let position = _find(text, from, 0);
+  while (position >= 0) {
+    result += slice(text, start, position) + to;
+    start = position + len(from);
+    position = _find(text, from, start);
+  }
+  result += slice(text, start, len(text));
+  return result;
+}
+
+// Split on a separator (a multi-character separator works too).
+function split(text, separator) {
+  return _splitRaw(text, separator);
+}
+
+// Join values with a separator.
+function join(values, separator) {
+  let result = "";
+  for i in range(0, len(values)) {
+    if (i > 0) {
+      result += separator;
+    }
+    result += str(values[i]);
+  }
+  return result;
+}
+
+function includes(text, needle) {
+  return contains(text, needle);
+}
+
+function startsWith(text, prefix) {
+  if (len(prefix) > len(text)) {
+    return false;
+  }
+  return slice(text, 0, len(prefix)) == prefix;
+}
+
+function endsWith(text, suffix) {
+  if (len(suffix) > len(text)) {
+    return false;
+  }
+  return slice(text, len(text) - len(suffix), len(text)) == suffix;
+}
+
+function indexOf(text, needle) {
+  return _find(text, needle, 0);
+}
+
+function lastIndexOf(text, needle) {
+  if (len(needle) == 0) {
+    return len(text);
+  }
+  let found = -1;
+  let position = _find(text, needle, 0);
+  while (position >= 0) {
+    found = position;
+    position = _find(text, needle, position + 1);
+  }
+  return found;
+}
+
+// Replace the first occurrence.
+function replace(text, from, to) {
+  let position = _find(text, from, 0);
+  if (position < 0) {
+    return text;
+  }
+  return slice(text, 0, position) + to + slice(text, position + len(from), len(text));
+}
+
+// Replace every occurrence.
+function replaceAll(text, from, to) {
+  return _replaceAllRaw(text, from, to);
+}
+
+function _isSpace(ch) {
+  return ch == " " or ch == "\t" or ch == "\n" or ch == "\r";
+}
+
+function trimStart(text) {
+  let start = 0;
+  while (start < len(text) and _isSpace(text[start])) {
+    start += 1;
+  }
+  return slice(text, start, len(text));
+}
+
+function trimEnd(text) {
+  let end = len(text);
+  while (end > 0 and _isSpace(text[end - 1])) {
+    end -= 1;
+  }
+  return slice(text, 0, end);
+}
+
+function trim(text) {
+  return trimStart(trimEnd(text));
+}
+
+function toUpper(text) {
+  return upper(text);
+}
+
+function toLower(text) {
+  return lower(text);
+}
+
+// Compare by code points: -1, 0 or 1. (No locale data in GOON yet.)
+function localeCompare(left, right) {
+  let common = min(len(left), len(right));
+  for i in range(0, common) {
+    let a = ord(left[i]);
+    let b = ord(right[i]);
+    if (a < b) {
+      return -1;
+    }
+    if (a > b) {
+      return 1;
+    }
+  }
+  if (len(left) < len(right)) {
+    return -1;
+  }
+  if (len(left) > len(right)) {
+    return 1;
+  }
+  return 0;
 }

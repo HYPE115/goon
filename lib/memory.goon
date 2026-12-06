@@ -1,0 +1,43 @@
+// Process memory measurement and byte-size helpers.
+//
+//   let memory = import("memory");
+//   let info = memory.usage();
+//   print(memory.format(info.rss));     // e.g. "18.4 MB"
+//   let budget = memory.limit(memory.bytes(8));   // an 8 MB arena
+//
+// `usage()` asks the runtime for the process memory: {rss, private, peak} in
+// bytes, with nil for values the platform cannot report (Windows fills all
+// three, Linux reports rss and peak, other systems return nil).
+//
+// There is no way to cap the interpreter heap; `limit` returns an arena from
+// the arena module, a cooperative budget for the data a program tracks.
+
+let _arena = import("arena");
+
+function usage() {
+  return memoryUsage();
+}
+
+function bytes(megabytes) {
+  return megabytes * 1024 * 1024;
+}
+
+// Human readable size: format(1536) -> "1.5 KB".
+function format(value) {
+  if (value == nil) {
+    return "unknown";
+  }
+  let amount = num(value);
+  let units = ["B", "KB", "MB", "GB", "TB"];
+  let index = 0;
+  while (amount >= 1024 and index < len(units) - 1) {
+    amount = amount / 1024;
+    index += 1;
+  }
+  return str(round(amount * 10) / 10) + " " + units[index];
+}
+
+// An arena with a byte budget (see the arena module).
+function limit(capacity) {
+  return _arena.create(capacity);
+}

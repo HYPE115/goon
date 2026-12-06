@@ -1,0 +1,53 @@
+// A first-in, first-out queue.
+//
+//   let queue = import("queue");
+//
+//   let q = queue.create();
+//   q.push("a").push("b");
+//   print(q.peek());     // a
+//   print(q.pop());      // a
+//   print(q.size());     // 1
+//   print(q.isEmpty());  // false
+//
+// pop() and peek() return nil when the queue is empty. Pops are cheap: the
+// queue keeps a head index and only compacts its backing list occasionally.
+
+function create() {
+  let items = [];
+  let head = 0;
+  let q = {
+    push: function(value) {
+      push(items, value);
+      return q;
+    },
+    pop: function() {
+      if (head >= len(items)) {
+        return nil;
+      }
+      let value = items[head];
+      items[head] = nil;
+      head += 1;
+      if (head > 32 and head * 2 > len(items)) {
+        items = slice(items, head, len(items));
+        head = 0;
+      }
+      return value;
+    },
+    peek: function() {
+      if (head >= len(items)) {
+        return nil;
+      }
+      return items[head];
+    },
+    size: function() {
+      return len(items) - head;
+    },
+    isEmpty: function() {
+      return head >= len(items);
+    },
+    toList: function() {
+      return slice(items, head, len(items));
+    },
+  };
+  return q;
+}

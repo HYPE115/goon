@@ -1,0 +1,381 @@
+// CSS generation.
+//
+//   let css = import("css");
+//   print(css.rule("body", {margin: "0", background: "#111"}));
+
+function declarations(values) {
+  let result = "";
+  for name in keys(values) {
+    result += "  " + name + ": " + str(values[name]) + ";\n";
+  }
+  return result;
+}
+
+function rule(selector, values) {
+  return selector + " {\n" + declarations(values) + "}\n";
+}
+
+function classRule(name, values) {
+  return rule("." + name, values);
+}
+
+function media(query, content) {
+  return "@media " + query + " {\n" + content + "}\n";
+}
+
+function keyframes(name, frames) {
+  let result = "@keyframes " + name + " {\n";
+  for step in keys(frames) {
+    result += "  " + step + " {\n" + declarations(frames[step]) + "  }\n";
+  }
+  result += "}\n";
+  return result;
+}
+
+function variables(values) {
+  let result = ":root {\n";
+  for name in keys(values) {
+    result += "  --" + name + ": " + str(values[name]) + ";\n";
+  }
+  result += "}\n";
+  return result;
+}
+
+function stylesheet(rules) {
+  let result = "";
+  for item in rules {
+    result += item + "\n";
+  }
+  return result;
+}
+
+// Appends "!important" to a value: css.rule("p", {color: css.important("red")}).
+function important(value) {
+  return str(value) + " !important";
+}
+
+function fontFace(values) {
+  return "@font-face {\n" + declarations(values) + "}\n";
+}
+
+function importRule(url) {
+  return "@import url(\"" + str(url) + "\");\n";
+}
+
+// ------------------------------ reading CSS --------------------------------
+
+function _stripComments(text) {
+  let out = "";
+  let i = 0;
+  let quote = nil;
+  while (i < len(text)) {
+    let character = text[i];
+    if (quote != nil) {
+      out += character;
+      if (character == quote and (i == 0 or text[i - 1] != "\\")) {
+        quote = nil;
+      }
+      i += 1;
+    } else if (character == "/" and i + 1 < len(text) and text[i + 1] == "*") {
+      i += 2;
+      while (i + 1 < len(text) and not (text[i] == "*" and text[i + 1] == "/")) {
+        i += 1;
+      }
+      i += 2;
+    } else {
+      if (character == "\"" or character == "'") {
+        quote = character;
+      }
+      out += character;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+function _collapse(text) {
+  let out = "";
+  let quote = nil;
+  let pending = false;
+  for i in range(0, len(text)) {
+    let character = text[i];
+    if (quote != nil) {
+      out += character;
+      if (character == quote and (i == 0 or text[i - 1] != "\\")) {
+        quote = nil;
+      }
+    } else if (character == " " or character == "\t" or character == "\n" or character == "\r") {
+      pending = true;
+    } else {
+      if (pending and len(out) > 0) {
+        out += " ";
+      }
+      pending = false;
+      if (character == "\"" or character == "'") {
+        quote = character;
+      }
+      out += character;
+    }
+  }
+  return out;
+}
+
+function _tighten(text) {
+  let out = "";
+  let quote = nil;
+  let i = 0;
+  while (i < len(text)) {
+    let character = text[i];
+    if (quote != nil) {
+      out += character;
+      if (character == quote and (i == 0 or text[i - 1] != "\\")) {
+        quote = nil;
+      }
+      i += 1;
+      continue;
+    }
+    if (character == "\"" or character == "'") {
+      quote = character;
+      out += character;
+      i += 1;
+      continue;
+    }
+    if (character == " ") {
+      let j = i;
+      while (j < len(text) and text[j] == " ") {
+        j += 1;
+      }
+      let next = "";
+      if (j < len(text)) {
+        next = text[j];
+      }
+      let previous = "";
+      if (len(out) > 0) {
+        previous = out[len(out) - 1];
+      }
+      if (not (contains("{};,>+~", next) or contains("{};,>+~", previous) or previous == ":")) {
+        out += " ";
+      }
+      i = j;
+      continue;
+    }
+    out += character;
+    i += 1;
+  }
+  return out;
+}
+
+function _trimSemicolons(text) {
+  let out = "";
+  let quote = nil;
+  for i in range(0, len(text)) {
+    let character = text[i];
+    if (quote != nil) {
+      out += character;
+      if (character == quote and (i == 0 or text[i - 1] != "\\")) {
+        quote = nil;
+      }
+    } else if (character == "\"" or character == "'") {
+      quote = character;
+      out += character;
+    } else if (character == ";") {
+      let j = i + 1;
+      while (j < len(text) and text[j] == " ") {
+        j += 1;
+      }
+      if (j >= len(text) or text[j] != "}") {
+        out += character;
+      }
+    } else {
+      out += character;
+    }
+  }
+  return out;
+}
+
+function minify(text) {
+  return _trimSemicolons(_tighten(_collapse(_stripComments(text))));
+}
+
+// ------------------------------ parsing CSS -------------------------------
+
+function _state(text) {
+  return {text: text, position: 0};
+}
+
+function _skipSpace(state) {
+  while (state.position < len(state.text) and
+         (state.text[state.position] == " " or state.text[state.position] == "\t" or
+          state.text[state.position] == "\n" or state.text[state.position] == "\r")) {
+    state.position += 1;
+  }
+}
+
+function _readPrelude(state) {
+  let prelude = "";
+  let depth = 0;
+  while (state.position < len(state.text)) {
+    let character = state.text[state.position];
+    if (character == "\"" or character == "'") {
+      let quote = character;
+      prelude += character;
+      state.position += 1;
+      while (state.position < len(state.text)) {
+        let current = state.text[state.position];
+        prelude += current;
+        state.position += 1;
+        if (current == quote and (state.position < 2 or state.text[state.position - 2] != "\\")) {
+          break;
+        }
+      }
+    } else if (character == "(") {
+      depth += 1;
+      prelude += character;
+      state.position += 1;
+    } else if (character == ")") {
+      depth -= 1;
+      prelude += character;
+      state.position += 1;
+    } else if ((character == "{" or character == ";") and depth == 0) {
+      break;
+    } else if (character == "}") {
+      break;
+    } else {
+      prelude += character;
+      state.position += 1;
+    }
+  }
+  return trim(prelude);
+}
+
+function _parseDeclarations(state) {
+  let result = [];
+  while (true) {
+    _skipSpace(state);
+    if (state.position >= len(state.text)) {
+      return result;
+    }
+    if (state.text[state.position] == "}") {
+      state.position += 1;
+      return result;
+    }
+    let property = "";
+    while (state.position < len(state.text) and state.text[state.position] != ":") {
+      property += state.text[state.position];
+      state.position += 1;
+    }
+    if (state.position < len(state.text)) {
+      state.position += 1;
+    }
+    let value = "";
+    let depth = 0;
+    let quote = nil;
+    while (state.position < len(state.text)) {
+      let character = state.text[state.position];
+      if (quote != nil) {
+        value += character;
+        if (character == quote and state.text[state.position - 1] != "\\") {
+          quote = nil;
+        }
+        state.position += 1;
+      } else if (character == "\"" or character == "'") {
+        quote = character;
+        value += character;
+        state.position += 1;
+      } else if (character == "(") {
+        depth += 1;
+        value += character;
+        state.position += 1;
+      } else if (character == ")") {
+        depth -= 1;
+        value += character;
+        state.position += 1;
+      } else if ((character == ";" or character == "}") and depth == 0) {
+        break;
+      } else {
+        value += character;
+        state.position += 1;
+      }
+    }
+    if (state.position < len(state.text) and state.text[state.position] == ";") {
+      state.position += 1;
+    }
+    let cleaned = trim(value);
+    let flagged = false;
+    if (endsWith(lower(cleaned), "!important")) {
+      flagged = true;
+      cleaned = trim(slice(cleaned, 0, len(cleaned) - 10));
+    }
+    if (len(trim(property)) > 0) {
+      push(result, {property: trim(property), value: cleaned, important: flagged});
+    }
+  }
+}
+
+function _parseList(state) {
+  let rules = [];
+  while (true) {
+    _skipSpace(state);
+    if (state.position >= len(state.text)) {
+      return rules;
+    }
+    if (state.text[state.position] == "}") {
+      state.position += 1;
+      return rules;
+    }
+    let prelude = _readPrelude(state);
+    if (state.position >= len(state.text)) {
+      if (len(prelude) > 0) {
+        push(rules, {kind: "at-statement", name: prelude, value: ""});
+      }
+      return rules;
+    }
+    let character = state.text[state.position];
+    if (character == ";") {
+      state.position += 1;
+      if (startsWith(prelude, "@import")) {
+        push(rules, {kind: "import", value: trim(slice(prelude, 7, len(prelude)))});
+      } else {
+        push(rules, {kind: "at-statement", name: prelude, value: ""});
+      }
+    } else if (character == "}") {
+      state.position += 1;
+      return rules;
+    } else {
+      state.position += 1;
+      if (startsWith(prelude, "@font-face")) {
+        push(rules, {kind: "font-face", declarations: _parseDeclarations(state)});
+      } else if (startsWith(prelude, "@keyframes") or startsWith(prelude, "@-webkit-keyframes")) {
+        let space = indexOf(prelude, " ");
+        push(rules, {
+          kind: "keyframes",
+          name: trim(slice(prelude, space + 1, len(prelude))),
+          frames: _parseList(state),
+        });
+      } else if (startsWith(prelude, "@media")) {
+        push(rules, {
+          kind: "media",
+          query: trim(slice(prelude, 6, len(prelude))),
+          rules: _parseList(state),
+        });
+      } else if (startsWith(prelude, "@")) {
+        push(rules, {kind: "at-rule", name: prelude, rules: _parseList(state)});
+      } else {
+        push(rules, {
+          kind: "rule",
+          selector: trim(prelude),
+          declarations: _parseDeclarations(state),
+        });
+      }
+    }
+  }
+}
+
+// Parses CSS into a list of nodes: {kind: "rule", selector, declarations},
+// {kind: "media", query, rules}, {kind: "font-face", declarations},
+// {kind: "keyframes", name, frames}, {kind: "import", value},
+// {kind: "at-rule", name, rules} or {kind: "at-statement", name, value}.
+// Declarations are {property, value, important}.
+function parse(text) {
+  return _parseList(_state(_stripComments(text)));
+}

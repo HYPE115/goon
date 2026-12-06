@@ -1,0 +1,608 @@
+// TOML parsing and writing in pure GOON.
+//
+//   let toml = import("toml");
+//
+//   let config = toml.parseToml(readFile("Cargo.toml"));
+//   print(config.package.name);
+//
+//   print(toml.toToml({title: "demo", owner: {name: "Ada", age: 36}}));
+//
+// Supported: comments, bare/quoted/dotted keys, [tables], [[arrays of
+// tables]], basic and literal strings (single and multi-line), integers,
+// floats, booleans, arrays and inline tables. Dates and times are kept as
+// strings. TOML has no null: toToml skips nil values.
+
+let _digits = "0123456789";
+
+function _isDigit(character) {
+  return contains(_digits, character);
+}
+
+function _skipSpace(text, index) {
+  let i = index;
+  while (i < len(text) and (text[i] == " " or text[i] == "\t" or text[i] == "\r" or text[i] == "\n")) {
+    i += 1;
+  }
+  return i;
+}
+
+function _hexValue(text) {
+  let value = 0;
+  for i in range(0, len(text)) {
+    let digit = indexOf("0123456789abcdef", lower(text[i]));
+    if (digit < 0) {
+      error("toml: invalid unicode escape");
+    }
+    value = value * 16 + digit;
+  }
+  return value;
+}
+
+function _escapeCharacter(text, index) {
+  let character = text[index];
+  if (character == "n") {
+    return {value: "\n", next: index + 1};
+  }
+  if (character == "t") {
+    return {value: "\t", next: index + 1};
+  }
+  if (character == "r") {
+    return {value: "\r", next: index + 1};
+  }
+  if (character == "b") {
+    return {value: "\b", next: index + 1};
+  }
+  if (character == "f") {
+    return {value: "\f", next: index + 1};
+  }
+  if (character == "u") {
+    return {value: chr(_hexValue(slice(text, index + 1, index + 5))), next: index + 5};
+  }
+  if (character == "U") {
+    return {value: chr(_hexValue(slice(text, index + 1, index + 9))), next: index + 9};
+  }
+  return {value: character, next: index + 1};
+}
+
+function _parseBasicString(text, index) {
+  let multiline = false;
+  let i = index + 1;
+  if (i + 1 < len(text) and text[i] == "\"" and text[i + 1] == "\"") {
+    multiline = true;
+    i += 2;
+  }
+  let value = "";
+  while (i < len(text)) {
+    let character = text[i];
+    if (multiline and character == "\"" and i + 2 < len(text) and text[i + 1] == "\"" and text[i + 2] == "\"") {
+      return {value: value, next: i + 3};
+    }
+    if (not multiline and character == "\"") {
+      return {value: value, next: i + 1};
+    }
+    if (character == "\\") {
+      let escaped = _escapeCharacter(text, i + 1);
+      value += escaped.value;
+      i = escaped.next;
+    } else {
+      value += character;
+      i += 1;
+    }
+  }
+  error("toml: unterminated string");
+}
+
+function _parseLiteralString(text, index) {
+  let multiline = false;
+  let i = index + 1;
+  if (i + 1 < len(text) and text[i] == "'" and text[i + 1] == "'") {
+    multiline = true;
+    i += 2;
+  }
+  let value = "";
+  while (i < len(text)) {
+    let character = text[i];
+    if (multiline and character == "'" and i + 2 < len(text) and text[i + 1] == "'" and text[i + 2] == "'") {
+      return {value: value, next: i + 3};
+    }
+    if (not multiline and character == "'") {
+      return {value: value, next: i + 1};
+    }
+    value += character;
+    i += 1;
+  }
+  error("toml: unterminated literal string");
+}
+
+function _isTomlNumber(token) {
+  if (len(token) == 0) {
+    return false;
+  }
+  let i = 0;
+  if (token[0] == "+" or token[0] == "-") {
+    i = 1;
+  }
+  let digits = 0;
+  while (i < len(token) and (_isDigit(token[i]) or token[i] == "_")) {
+    i += 1;
+    digits += 1;
+  }
+  if (digits == 0) {
+    return false;
+  }
+  if (i < len(token) and token[i] == ".") {
+    i += 1;
+    while (i < len(token) and (_isDigit(token[i]) or token[i] == "_")) {
+      i += 1;
+    }
+  }
+  if (i < len(token) and (token[i] == "e" or token[i] == "E")) {
+    i += 1;
+    if (i < len(token) and (token[i] == "+" or token[i] == "-")) {
+      i += 1;
+    }
+    digits = 0;
+    while (i < len(token) and _isDigit(token[i])) {
+      i += 1;
+      digits += 1;
+    }
+    if (digits == 0) {
+      return false;
+    }
+  }
+  return i == len(token);
+}
+
+function _tomlScalar(token) {
+  if (token == "true") {
+    return true;
+  }
+  if (token == "false") {
+    return false;
+  }
+  if (token == "inf" or token == "+inf") {
+    return INFINITY;
+  }
+  if (token == "-inf") {
+    return -INFINITY;
+  }
+  if (token == "nan" or token == "+nan" or token == "-nan") {
+    return NAN;
+  }
+  if (_isTomlNumber(token)) {
+    return num(replace(token, "_", ""));
+  }
+  return token;
+}
+
+function _parseTomlValue(text, index) {
+  let i = _skipSpace(text, index);
+  if (i >= len(text)) {
+    error("toml: missing value");
+  }
+  let character = text[i];
+  if (character == "\"") {
+    return _parseBasicString(text, i);
+  }
+  if (character == "'") {
+    return _parseLiteralString(text, i);
+  }
+  if (character == "[") {
+    return _parseTomlArray(text, i);
+  }
+  if (character == "{") {
+    return _parseTomlInlineTable(text, i);
+  }
+  let start = i;
+  while (i < len(text) and text[i] != "," and text[i] != "]" and text[i] != "}" and text[i] != "#" and text[i] != "\n") {
+    i += 1;
+  }
+  return {value: _tomlScalar(trim(slice(text, start, i))), next: i};
+}
+
+function _parseTomlArray(text, index) {
+  let i = index + 1;
+  let values = [];
+  while (true) {
+    i = _skipSpace(text, i);
+    if (i >= len(text)) {
+      error("toml: unterminated array");
+    }
+    if (text[i] == "]") {
+      return {value: values, next: i + 1};
+    }
+    let parsed = _parseTomlValue(text, i);
+    push(values, parsed.value);
+    i = _skipSpace(text, parsed.next);
+    if (i < len(text) and text[i] == ",") {
+      i += 1;
+    } else if (i < len(text) and text[i] == "]") {
+      return {value: values, next: i + 1};
+    } else {
+      error("toml: expected ',' or ']' in array");
+    }
+  }
+}
+
+function _parseTomlKey(text, index) {
+  let i = _skipSpace(text, index);
+  let parts = [];
+  while (true) {
+    i = _skipSpace(text, i);
+    if (i >= len(text)) {
+      error("toml: missing key");
+    }
+    let part = "";
+    if (text[i] == "\"") {
+      let parsed = _parseBasicString(text, i);
+      part = parsed.value;
+      i = parsed.next;
+    } else if (text[i] == "'") {
+      let parsed = _parseLiteralString(text, i);
+      part = parsed.value;
+      i = parsed.next;
+    } else {
+      let start = i;
+      while (i < len(text) and text[i] != "." and text[i] != "=" and text[i] != "]" and
+             text[i] != " " and text[i] != "\t" and text[i] != "\n") {
+        i += 1;
+      }
+      part = slice(text, start, i);
+    }
+    push(parts, part);
+    i = _skipSpace(text, i);
+    if (i < len(text) and text[i] == ".") {
+      i += 1;
+    } else {
+      return {parts: parts, next: i};
+    }
+  }
+}
+
+function _parseTomlInlineTable(text, index) {
+  let i = index + 1;
+  let table = {};
+  while (true) {
+    i = _skipSpace(text, i);
+    if (i >= len(text)) {
+      error("toml: unterminated inline table");
+    }
+    if (text[i] == "}") {
+      return {value: table, next: i + 1};
+    }
+    let key = _parseTomlKey(text, i);
+    i = _skipSpace(text, key.next);
+    if (i >= len(text) or text[i] != "=") {
+      error("toml: expected '=' in inline table");
+    }
+    let parsed = _parseTomlValue(text, i + 1);
+    let target = table;
+    for p in range(0, len(key.parts) - 1) {
+      let part = key.parts[p];
+      if (not has(target, part)) {
+        target[part] = {};
+      }
+      target = target[part];
+    }
+    target[key.parts[len(key.parts) - 1]] = parsed.value;
+    i = _skipSpace(text, parsed.next);
+    if (i < len(text) and text[i] == ",") {
+      i += 1;
+    } else if (i < len(text) and text[i] == "}") {
+      return {value: table, next: i + 1};
+    } else {
+      error("toml: expected ',' or '}' in inline table");
+    }
+  }
+}
+
+function _splitStatements(text) {
+  let statements = [];
+  let current = "";
+  let depth = 0;
+  let quote = nil;
+  let i = 0;
+  while (i < len(text)) {
+    let character = text[i];
+    if (quote == nil and character == "#") {
+      while (i < len(text) and text[i] != "\n") {
+        i += 1;
+      }
+    } else if (quote == "\"\"\"" or quote == "'''") {
+      if (i + 2 < len(text) and text[i] == quote[0] and text[i + 1] == quote[0] and text[i + 2] == quote[0]) {
+        current += quote;
+        i += 3;
+        quote = nil;
+      } else {
+        current += character;
+        i += 1;
+      }
+    } else if (quote != nil) {
+      current += character;
+      if (character == "\\" and quote == "\"") {
+        if (i + 1 < len(text)) {
+          current += text[i + 1];
+        }
+        i += 2;
+      } else if (character == quote) {
+        quote = nil;
+        i += 1;
+      } else {
+        i += 1;
+      }
+    } else if (character == "\"") {
+      if (i + 2 < len(text) and text[i + 1] == "\"" and text[i + 2] == "\"") {
+        quote = "\"\"\"";
+        current += "\"\"\"";
+        i += 3;
+      } else {
+        quote = "\"";
+        current += character;
+        i += 1;
+      }
+    } else if (character == "'") {
+      if (i + 2 < len(text) and text[i + 1] == "'" and text[i + 2] == "'") {
+        quote = "'''";
+        current += "'''";
+        i += 3;
+      } else {
+        quote = "'";
+        current += character;
+        i += 1;
+      }
+    } else if (character == "[" or character == "{") {
+      depth += 1;
+      current += character;
+      i += 1;
+    } else if (character == "]" or character == "}") {
+      depth -= 1;
+      current += character;
+      i += 1;
+    } else if (character == "\n" and depth <= 0) {
+      push(statements, current);
+      current = "";
+      depth = 0;
+      i += 1;
+    } else {
+      current += character;
+      i += 1;
+    }
+  }
+  push(statements, current);
+  return statements;
+}
+
+function _tomlEquals(text) {
+  let quote = nil;
+  let i = 0;
+  while (i < len(text)) {
+    let character = text[i];
+    if (quote == nil) {
+      if (character == "=") {
+        return i;
+      }
+      if (character == "\"" or character == "'") {
+        quote = character;
+      }
+    } else if (character == quote) {
+      quote = nil;
+    } else if (character == "\\" and quote == "\"") {
+      i += 1;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function parseToml(text) {
+  let root = {};
+  let current = root;
+  for statement in _splitStatements(text) {
+    let line = trim(statement);
+    if (len(line) == 0) {
+      continue;
+    }
+    if (startsWith(line, "[[")) {
+      let close = indexOf(line, "]]");
+      if (close < 0) {
+        error("toml: unterminated array table");
+      }
+      let key = _parseTomlKey(slice(line, 2, close), 0);
+      let target = root;
+      for p in range(0, len(key.parts) - 1) {
+        let part = key.parts[p];
+        if (not has(target, part)) {
+          target[part] = {};
+        }
+        if (type(target[part]) == "list") {
+          target = target[part][len(target[part]) - 1];
+        } else {
+          target = target[part];
+        }
+      }
+      let last = key.parts[len(key.parts) - 1];
+      if (not has(target, last)) {
+        target[last] = [];
+      }
+      if (type(target[last]) != "list") {
+        error("toml: '" + last + "' is not an array of tables");
+      }
+      let entry = {};
+      push(target[last], entry);
+      current = entry;
+    } else if (startsWith(line, "[")) {
+      let close = indexOf(line, "]");
+      if (close < 0) {
+        error("toml: unterminated table");
+      }
+      let key = _parseTomlKey(slice(line, 1, close), 0);
+      let target = root;
+      for part in key.parts {
+        if (not has(target, part)) {
+          target[part] = {};
+        }
+        if (type(target[part]) == "list") {
+          target = target[part][len(target[part]) - 1];
+        } else {
+          target = target[part];
+        }
+      }
+      current = target;
+    } else {
+      let equals = _tomlEquals(statement);
+      if (equals < 0) {
+        error("toml: expected 'key = value'");
+      }
+      let key = _parseTomlKey(slice(statement, 0, equals), 0);
+      let parsed = _parseTomlValue(statement, equals + 1);
+      let target = current;
+      for p in range(0, len(key.parts) - 1) {
+        let part = key.parts[p];
+        if (not has(target, part)) {
+          target[part] = {};
+        }
+        target = target[part];
+      }
+      let last = key.parts[len(key.parts) - 1];
+      if (has(target, last)) {
+        error("toml: duplicate key '" + last + "'");
+      }
+      target[last] = parsed.value;
+    }
+  }
+  return root;
+}
+
+function _tomlQuote(text) {
+  let out = "\"";
+  for i in range(0, len(text)) {
+    let character = text[i];
+    if (character == "\"") {
+      out += "\\\"";
+    } else if (character == "\\") {
+      out += "\\\\";
+    } else if (character == "\n") {
+      out += "\\n";
+    } else if (character == "\t") {
+      out += "\\t";
+    } else if (character == "\r") {
+      out += "\\r";
+    } else {
+      out += character;
+    }
+  }
+  return out + "\"";
+}
+
+function _tomlKey(key) {
+  let text = str(key);
+  if (len(text) > 0) {
+    let bare = true;
+    for i in range(0, len(text)) {
+      let character = text[i];
+      if (not (character == "_" or character == "-" or _isDigit(character) or
+               (character >= "a" and character <= "z") or
+               (character >= "A" and character <= "Z"))) {
+        bare = false;
+      }
+    }
+    if (bare) {
+      return text;
+    }
+  }
+  return _tomlQuote(text);
+}
+
+function _tomlInline(value) {
+  let kind = type(value);
+  if (kind == "string") {
+    return _tomlQuote(value);
+  }
+  if (kind == "number" or kind == "boolean") {
+    return str(value);
+  }
+  if (kind == "nil") {
+    return nil;
+  }
+  if (kind == "list") {
+    let parts = [];
+    for item in value {
+      let rendered = _tomlInline(item);
+      if (rendered != nil) {
+        push(parts, rendered);
+      }
+    }
+    return "[" + join(parts, ", ") + "]";
+  }
+  if (kind == "map") {
+    let parts = [];
+    for key in value {
+      let rendered = _tomlInline(value[key]);
+      if (rendered != nil) {
+        push(parts, _tomlKey(key) + " = " + rendered);
+      }
+    }
+    return "{" + join(parts, ", ") + "}";
+  }
+  return _tomlQuote(str(value));
+}
+
+function _tomlPath(parts) {
+  let rendered = [];
+  for part in parts {
+    push(rendered, _tomlKey(part));
+  }
+  return join(rendered, ".");
+}
+
+function _tomlTable(lines, path, table) {
+  let nested = [];
+  let arrays = [];
+  for key in table {
+    let value = table[key];
+    if (type(value) == "map") {
+      push(nested, key);
+    } else if (type(value) == "list" and len(value) > 0 and type(value[0]) == "map") {
+      push(arrays, key);
+    } else if (value != nil) {
+      push(lines, _tomlKey(key) + " = " + _tomlInline(value));
+    }
+  }
+  for key in nested {
+    let child = [];
+    for part in path {
+      push(child, part);
+    }
+    push(child, key);
+    push(lines, "");
+    push(lines, "[" + _tomlPath(child) + "]");
+    _tomlTable(lines, child, table[key]);
+  }
+  for key in arrays {
+    let child = [];
+    for part in path {
+      push(child, part);
+    }
+    push(child, key);
+    for item in table[key] {
+      push(lines, "");
+      push(lines, "[[" + _tomlPath(child) + "]]");
+      _tomlTable(lines, child, item);
+    }
+  }
+}
+
+function toToml(value) {
+  if (type(value) != "map") {
+    error("toToml expects a map");
+  }
+  let lines = [];
+  _tomlTable(lines, [], value);
+  while (len(lines) > 0 and len(lines[0]) == 0) {
+    lines = slice(lines, 1, len(lines));
+  }
+  if (len(lines) == 0) {
+    return "";
+  }
+  return join(lines, "\n") + "\n";
+}

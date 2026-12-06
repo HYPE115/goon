@@ -2151,8 +2151,19 @@ function installBuiltins(env) {
     return readFile(args[0]);
   });
 
+  natives["readBytes"] = makeNative("readBytes", function(args) {
+    return readBytes(args[0]);
+  });
+
   natives["writeFile"] = makeNative("writeFile", function(args) {
-    writeFile(args[0], show(args[1]));
+    let content = args[1];
+    // Strings and byte lists go through unchanged (binary files); other
+    // values keep the interpreter's own display form.
+    if (type(content) == "string" or type(content) == "list") {
+      writeFile(args[0], content);
+    } else {
+      writeFile(args[0], show(content));
+    }
     return nil;
   });
 
@@ -2202,6 +2213,21 @@ function installBuiltins(env) {
     return jsonStringify(args[0], args[1]);
   });
   natives["httpRequest"] = makeNative("httpRequest", function(args) { return httpRequest(args[0]); });
+  natives["httpListen"] = makeNative("httpListen", function(args) {
+    if (len(args) == 0) { return httpListen(); }
+    return httpListen(args[0]);
+  });
+  natives["httpAccept"] = makeNative("httpAccept", function(args) { return httpAccept(args[0]); });
+  natives["httpRespond"] = makeNative("httpRespond", function(args) { return httpRespond(args[0], args[1]); });
+  natives["httpClose"] = makeNative("httpClose", function(args) { return httpClose(args[0]); });
+  natives["httpUpgrade"] = makeNative("httpUpgrade", function(args) { return httpUpgrade(args[0]); });
+  natives["wsConnect"] = makeNative("wsConnect", function(args) {
+    if (len(args) == 1) { return wsConnect(args[0]); }
+    return wsConnect(args[0], args[1]);
+  });
+  natives["wsSend"] = makeNative("wsSend", function(args) { return wsSend(args[0], args[1]); });
+  natives["wsReceive"] = makeNative("wsReceive", function(args) { return wsReceive(args[0]); });
+  natives["wsClose"] = makeNative("wsClose", function(args) { return wsClose(args[0]); });
 
   natives["gfxCreate"] = makeNative("gfxCreate", function(args) { if (len(args) == 2) { return gfxCreate(args[0], args[1]); } return gfxCreate(args[0], args[1], args[2]); });
   natives["canvas"] = natives["gfxCreate"];
@@ -2282,6 +2308,9 @@ function installBuiltins(env) {
 
   natives["scriptPath"] = makeNative("scriptPath", function(args) { return currentFile; });
   natives["sourcePath"] = natives["scriptPath"];
+  natives["pid"] = makeNative("pid", function(args) { return pid(); });
+  natives["platform"] = makeNative("platform", function(args) { return platform(); });
+  natives["memoryUsage"] = makeNative("memoryUsage", function(args) { return memoryUsage(); });
 
   natives["exit"] = makeNative("exit", function(args) {
     if (len(args) == 0) { exit(0); }

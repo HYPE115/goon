@@ -1,0 +1,508 @@
+// Reinforcement learning in pure GOON: multi-armed bandits, tabular
+// temporal-difference agents, experience replay and online deep Q-learning
+// on top of the nn module.
+//
+//   let rl = import("rl");
+//
+//   // Tabular Q-learning on a grid world.
+//   let env = rl.gridWorld(5, 5, {start: [0, 0], goal: [4, 4]});
+//   let agent = rl.qLearning(env.stateCount, env.actionCount, {seed: 7});
+//   let stats = rl.train(env, agent, 300);
+//   print(stats.bestEpisodeLength);
+//
+//   // A bandit.
+//   let result = rl.runBandit([0.2, 0.5, 0.9], 0.1, 1000, 3);
+//   print(result.bestPulls, result.counts);
+
+let _ml = import("ml");
+let _nn = import("nn");
+
+function _config(config, key, fallback) {
+  if (config == nil or not has(config, key) or config[key] == nil) {
+    return fallback;
+  }
+  return config[key];
+}
+
+function _gaussian(rand) {
+  let u1 = rand();
+  if (u1 < 0.000000001) {
+    u1 = 0.000000001;
+  }
+  let u2 = rand();
+  return sqrt(-2 * log(u1)) * cos(2 * PI * u2);
+}
+
+function _epsilonChoice(values, epsilon, rand) {
+  if (rand() < epsilon) {
+    return int(rand() * len(values));
+  }
+  return _ml.argmax(values);
+}
+
+// --------------------------------- bandits ---------------------------------
+
+function _banditCore(armCount) {
+  let values = _ml.zeros(armCount);
+  let counts = _ml.zeros(armCount);
+  return {
+    values: values,
+    counts: counts,
+    update: function(action, reward) {
+      counts[action] = counts[action] + 1;
+      values[action] = values[action] + (reward - values[action]) / counts[action];
+    },
+  };
+}
+
+// Epsilon-greedy bandit. Returns {armCount, choose, update, values, counts,
+// setEpsilon}.
+function bandit(armCount, epsilon, seed) {
+  let core = _banditCore(armCount);
+  let rand = _ml.rng(seed);
+  let current = epsilon;
+  return {
+    armCount: armCount,
+    choose: function() {
+      return _epsilonChoice(core.values, current, rand);
+    },
+    update: core.update,
+    values: function() {
+      return core.values;
+    },
+    counts: function() {
+      return core.counts;
+    },
+    setEpsilon: function(value) {
+      current = value;
+    },
+  };
+}
+
+// Upper-confidence-bound bandit.
+function ucbBandit(armCount, exploration, seed) {
+  let core = _banditCore(armCount);
+  let rand = _ml.rng(seed);
+  return {
+    armCount: armCount,
+    choose: function() {
+      for i in range(0, armCount) {
+        if (core.counts[i] == 0) {
+          return i;
+        }
+      }
+      let total = 0;
+      for count in core.counts {
+        total += count;
+      }
+      let scores = [];
+      for i in range(0, armCount) {
+        push(scores, core.values[i] + exploration * sqrt(log(total) / core.counts[i]));
+      }
+      return _ml.argmax(scores);
+    },
+    update: core.update,
+    values: function() {
+      return core.values;
+    },
+    counts: function() {
+      return core.counts;
+    },
+  };
+}
+
+// Simulates Gaussian arm rewards and returns the outcome.
+function runBandit(means, epsilon, steps, seed) {
+  let agent = bandit(len(means), epsilon, seed);
+  let rand = _ml.rng(seed + 1);
+  let total = 0;
+  for step in range(0, steps) {
+    let action = agent.choose();
+    let reward = means[action] + _gaussian(rand) * 0.1;
+    agent.update(action, reward);
+    total += reward;
+  }
+  let bestArm = _ml.argmax(means);
+  let counts = agent.counts();
+  return {
+    total: total,
+    average: total / steps,
+    bestArm: bestArm,
+    bestPulls: counts[bestArm],
+    counts: counts,
+    values: agent.values(),
+  };
+}
+
+// ----------------------------- tabular agents ------------------------------
+
+function _tdAgent(stateCount, actionCount, options, onPolicy) {
+  let alpha = _config(options, "alpha", 0.1);
+  let gamma = _config(options, "gamma", 0.99);
+  let epsilon = _config(options, "epsilon", 0.1);
+  let rand = _ml.rng(_config(options, "seed", 42));
+  let q = [];
+  for state in range(0, stateCount) {
+    push(q, _ml.zeros(actionCount));
+  }
+  let act = function(state) {
+    return _epsilonChoice(q[state], epsilon, rand);
+  };
+  let observe = function(state, action, reward, nextState, done) {
+    let target = reward;
+    if (not done) {
+      target += gamma * max(q[nextState]);
+    }
+    q[state][action] = q[state][action] + alpha * (target - q[state][action]);
+  };
+  let observeSarsa = function(state, action, reward, nextState, nextAction, done) {
+    let target = reward;
+    if (not done) {
+      target += gamma * q[nextState][nextAction];
+    }
+    q[state][action] = q[state][action] + alpha * (target - q[state][action]);
+  };
+  let agent = {
+    onPolicy: onPolicy,
+    q: q,
+    alpha: alpha,
+    gamma: gamma,
+    act: act,
+    bestAction: function(state) {
+      return _ml.argmax(q[state]);
+    },
+    values: function(state) {
+      return q[state];
+    },
+    setEpsilon: function(value) {
+      epsilon = value;
+    },
+  };
+  if (onPolicy) {
+    agent.observe = observeSarsa;
+  } else {
+    agent.observe = observe;
+  }
+  return agent;
+}
+
+function qLearning(stateCount, actionCount, options) {
+  return _tdAgent(stateCount, actionCount, options, false);
+}
+
+function sarsa(stateCount, actionCount, options) {
+  return _tdAgent(stateCount, actionCount, options, true);
+}
+
+// Runs episodes. The environment must provide reset(), step(state, action),
+// and the stateCount, actionCount and maxSteps fields.
+function train(env, agent, episodes) {
+  let maxSteps = _config(env, "maxSteps", 1000);
+  let rewards = [];
+  let lengths = [];
+  let bestLength = maxSteps;
+  for episode in range(0, episodes) {
+    let state = env.reset();
+    let action = agent.act(state);
+    let total = 0;
+    let steps = 0;
+    let done = false;
+    while (not done and steps < maxSteps) {
+      let result = env.step(state, action);
+      let nextAction = agent.act(result.state);
+      if (agent.onPolicy) {
+        agent.observe(state, action, result.reward, result.state, nextAction, result.done);
+      } else {
+        agent.observe(state, action, result.reward, result.state, result.done);
+      }
+      total += result.reward;
+      state = result.state;
+      action = nextAction;
+      steps += 1;
+      done = result.done;
+    }
+    push(rewards, total);
+    push(lengths, steps);
+    if (steps < bestLength) {
+      bestLength = steps;
+    }
+  }
+  let recent = [];
+  for i in range(max(0, len(rewards) - 20), len(rewards)) {
+    push(recent, rewards[i]);
+  }
+  let recentAverage = 0;
+  if (len(recent) > 0) {
+    recentAverage = _ml.mean(recent);
+  }
+  return {
+    rewards: rewards,
+    lengths: lengths,
+    bestEpisodeLength: bestLength,
+    lastEpisodeLength: lengths[len(lengths) - 1],
+    recentAverageReward: recentAverage,
+  };
+}
+
+// --------------------------------- replay ----------------------------------
+
+// Fixed-capacity experience buffer with random sampling.
+function replayBuffer(capacity, seed) {
+  if (capacity < 1) {
+    capacity = 1;
+  }
+  let items = [];
+  let next = 0;
+  let rand = _ml.rng(seed);
+  return {
+    capacity: capacity,
+    push: function(experience) {
+      if (len(items) < capacity) {
+        push(items, experience);
+      } else {
+        items[next] = experience;
+      }
+      next = (next + 1) % capacity;
+    },
+    sample: function(batchSize) {
+      let batch = [];
+      if (len(items) == 0) {
+        return batch;
+      }
+      for i in range(0, min(batchSize, len(items))) {
+        push(batch, items[int(rand() * len(items))]);
+      }
+      return batch;
+    },
+    size: function() {
+      return len(items);
+    },
+    clear: function() {
+      items = [];
+      next = 0;
+    },
+  };
+}
+
+// ------------------------------ deep Q-learning ----------------------------
+
+// A DQN agent around an nn network. Options: epsilon (0.1), gamma (0.99),
+// learningRate (0.01), capacity (1000), seed (42) and encode, a function
+// turning a state into the network input vector (default [state]).
+// Returns {act, qValues, remember, replay, setEpsilon, buffer}.
+function dqn(net, actionCount, options) {
+  let epsilon = _config(options, "epsilon", 0.1);
+  let gamma = _config(options, "gamma", 0.99);
+  let learningRate = _config(options, "learningRate", 0.01);
+  let seed = _config(options, "seed", 42);
+  let encode = _config(options, "encode", function(state) {
+    return [state];
+  });
+  let buffer = replayBuffer(_config(options, "capacity", 1000), seed + 1);
+  let rand = _ml.rng(seed + 2);
+  return {
+    actionCount: actionCount,
+    buffer: buffer,
+    act: function(state) {
+      let values = _nn.predict(net, encode(state));
+      return _epsilonChoice(values, epsilon, rand);
+    },
+    qValues: function(state) {
+      return _nn.predict(net, encode(state));
+    },
+    remember: function(state, action, reward, nextState, done) {
+      buffer.push({
+        state: encode(state),
+        action: action,
+        reward: reward,
+        nextState: encode(nextState),
+        done: done,
+      });
+    },
+    replay: function(batchSize) {
+      let batch = buffer.sample(batchSize);
+      let total = 0;
+      for experience in batch {
+        let target = _nn.predict(net, experience.state);
+        if (experience.done) {
+          target[experience.action] = experience.reward;
+        } else {
+          let future = _nn.predict(net, experience.nextState);
+          target[experience.action] = experience.reward + gamma * max(future);
+        }
+        total += _nn.trainSample(net, experience.state, target, learningRate, "mse");
+      }
+      if (len(batch) == 0) {
+        return 0;
+      }
+      return total / len(batch);
+    },
+    setEpsilon: function(value) {
+      epsilon = value;
+    },
+  };
+}
+
+// Trains a DQN agent. Options: replayEvery (4), batchSize (16), warmup (50),
+// maxSteps (from the environment) and verbose (false).
+function trainDQN(env, agent, episodes, options) {
+  let replayEvery = int(_config(options, "replayEvery", 4));
+  if (replayEvery < 1) {
+    replayEvery = 1;
+  }
+  let batchSize = int(_config(options, "batchSize", 16));
+  let warmup = int(_config(options, "warmup", 50));
+  let maxSteps = _config(options, "maxSteps", _config(env, "maxSteps", 500));
+  let rewards = [];
+  let lengths = [];
+  let losses = [];
+  let steps = 0;
+  for episode in range(0, episodes) {
+    let state = env.reset();
+    let total = 0;
+    let count = 0;
+    let done = false;
+    while (not done and count < maxSteps) {
+      let action = agent.act(state);
+      let result = env.step(state, action);
+      agent.remember(state, action, result.reward, result.state, result.done);
+      if (steps >= warmup and steps % replayEvery == 0) {
+        push(losses, agent.replay(batchSize));
+      }
+      total += result.reward;
+      state = result.state;
+      count += 1;
+      steps += 1;
+      done = result.done;
+    }
+    push(rewards, total);
+    push(lengths, count);
+  }
+  let bestLength = maxSteps;
+  for length in lengths {
+    if (length < bestLength) {
+      bestLength = length;
+    }
+  }
+  return {rewards: rewards, lengths: lengths, losses: losses, bestEpisodeLength: bestLength};
+}
+
+// ------------------------------- environments ------------------------------
+
+// A rows x columns grid. Actions: 0 up, 1 right, 2 down, 3 left.
+// Options: start, goal, pits, walls, stepReward (-0.01), goalReward (1),
+// pitReward (-1), maxSteps (rows * columns * 4).
+// Returns {rows, columns, start, goal, stateCount, actionCount, maxSteps,
+// stateOf, positionOf, reset, step, render}.
+function gridWorld(rows, columns, config) {
+  let start = _config(config, "start", [0, 0]);
+  let goal = _config(config, "goal", [rows - 1, columns - 1]);
+  let pits = _config(config, "pits", []);
+  let walls = _config(config, "walls", []);
+  let stepReward = _config(config, "stepReward", -0.01);
+  let goalReward = _config(config, "goalReward", 1);
+  let pitReward = _config(config, "pitReward", -1);
+  let maxSteps = _config(config, "maxSteps", rows * columns * 4);
+  let wallSet = {};
+  for wall in walls {
+    wallSet[str(wall[0]) + "," + str(wall[1])] = true;
+  }
+  let pitSet = {};
+  for pit in pits {
+    pitSet[str(pit[0]) + "," + str(pit[1])] = true;
+  }
+  let steps = 0;
+  let stateOf = function(position) {
+    return position[0] * columns + position[1];
+  };
+  let positionOf = function(state) {
+    return [int(state / columns), state % columns];
+  };
+  let reset = function() {
+    steps = 0;
+    return stateOf(start);
+  };
+  let step = function(state, action) {
+    steps += 1;
+    let position = positionOf(state);
+    let row = position[0];
+    let column = position[1];
+    if (action == 0) {
+      row -= 1;
+    } else if (action == 1) {
+      column += 1;
+    } else if (action == 2) {
+      row += 1;
+    } else {
+      column -= 1;
+    }
+    if (row < 0) {
+      row = 0;
+    }
+    if (row >= rows) {
+      row = rows - 1;
+    }
+    if (column < 0) {
+      column = 0;
+    }
+    if (column >= columns) {
+      column = columns - 1;
+    }
+    let key = str(row) + "," + str(column);
+    if (has(wallSet, key)) {
+      row = position[0];
+      column = position[1];
+      key = str(row) + "," + str(column);
+    }
+    let reward = stepReward;
+    let done = false;
+    if (row == goal[0] and column == goal[1]) {
+      reward = goalReward;
+      done = true;
+    } else if (has(pitSet, key)) {
+      reward = pitReward;
+      done = true;
+    } else if (steps >= maxSteps) {
+      done = true;
+    }
+    return {state: stateOf([row, column]), reward: reward, done: done};
+  };
+  let render = function(state) {
+    let lines = [];
+    for row in range(0, rows) {
+      let line = "";
+      for column in range(0, columns) {
+        let key = str(row) + "," + str(column);
+        if (row == goal[0] and column == goal[1]) {
+          line += "G";
+        } else if (has(wallSet, key)) {
+          line += "#";
+        } else if (has(pitSet, key)) {
+          line += "P";
+        } else if (state == stateOf([row, column])) {
+          line += "A";
+        } else if (row == start[0] and column == start[1]) {
+          line += "S";
+        } else {
+          line += ".";
+        }
+      }
+      push(lines, line);
+    }
+    return join(lines, "\n");
+  };
+  return {
+    rows: rows,
+    columns: columns,
+    start: start,
+    goal: goal,
+    stateCount: rows * columns,
+    actionCount: 4,
+    maxSteps: maxSteps,
+    stateOf: stateOf,
+    positionOf: positionOf,
+    reset: reset,
+    step: step,
+    render: render,
+  };
+}

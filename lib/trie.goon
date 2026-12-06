@@ -1,0 +1,84 @@
+// A prefix tree (trie) for word lookup and autocompletion.
+//
+//   let trie = import("trie");
+//
+//   let t = trie.create();
+//   t.insert("go").insert("goon").insert("good");
+//   print(t.has("goon"));        // true
+//   print(t.has("goo"));         // false, not inserted as a word
+//   print(t.prefixes("gooner")); // ["go", "goon"] - stored prefixes
+//   print(t.complete("goo"));    // ["good", "goon"]
+//
+// Words are stored by Unicode code point; complete() returns results
+// sorted alphabetically.
+
+function _collect(node, prefix, result) {
+  if (node.terminal) {
+    push(result, prefix);
+  }
+  for character in node.children {
+    _collect(node.children[character], prefix + character, result);
+  }
+}
+
+function create() {
+  let root = {children: {}, terminal: false};
+
+  let find = function(word) {
+    let node = root;
+    for i in range(0, len(word)) {
+      if (not has(node.children, word[i])) {
+        return nil;
+      }
+      node = node.children[word[i]];
+    }
+    return node;
+  };
+
+  let t = {
+    insert: function(word) {
+      let text = str(word);
+      let node = root;
+      for i in range(0, len(text)) {
+        let character = text[i];
+        if (not has(node.children, character)) {
+          node.children[character] = {children: {}, terminal: false};
+        }
+        node = node.children[character];
+      }
+      node.terminal = true;
+      return t;
+    },
+    has: function(word) {
+      let node = find(str(word));
+      return node != nil and node.terminal;
+    },
+    // Stored words that are prefixes of text, shortest first.
+    prefixes: function(text) {
+      let word = str(text);
+      let node = root;
+      let result = [];
+      for i in range(0, len(word)) {
+        if (not has(node.children, word[i])) {
+          break;
+        }
+        node = node.children[word[i]];
+        if (node.terminal) {
+          push(result, slice(word, 0, i + 1));
+        }
+      }
+      return result;
+    },
+    // Every stored word starting with prefix, sorted.
+    complete: function(prefix) {
+      let word = str(prefix);
+      let node = find(word);
+      let result = [];
+      if (node != nil) {
+        _collect(node, word, result);
+      }
+      return sort(result);
+    },
+  };
+  return t;
+}

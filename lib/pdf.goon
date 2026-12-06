@@ -1,0 +1,213 @@
+// Simple PDF generation in pure GOON.
+//
+//   let pdf = import("pdf");
+//
+//   let doc = pdf.create();
+//   doc.addPage(595, 842);                 // A4 in points
+//   doc.text("Hello, PDF!", 40, 60, 24);
+//   doc.line(40, 80, 555, 80);
+//   doc.rect(40, 100, 200, 60);
+//   doc.image(picture, 40, 200, 200, 150);
+//   doc.save("out.pdf");
+//
+// Coordinates are in points from the top-left corner. Text uses Helvetica
+// with WinAnsi encoding (characters outside 0-255 become "?"). Pictures are
+// image-module maps {width, height, pixels}; their RGB data is embedded with
+// FlateDecode and alpha is dropped. build() returns a byte list, save(path)
+// writes it.
+
+let _buffer = import("buffer");
+let _compression = import("compression");
+
+function _text(value) {
+  return _buffer.fromString(str(value));
+}
+
+function _append(target, values) {
+  for value in values {
+    push(target, value);
+  }
+}
+
+function _pad10(value) {
+  let text = str(int(value));
+  while (len(text) < 10) {
+    text = "0" + text;
+  }
+  return text;
+}
+
+// One byte per character, trimmed to the WinAnsi range.
+function _latin(value) {
+  let result = [];
+  for i in range(0, len(value)) {
+    let code = ord(value[i]);
+    if (code > 255) {
+      code = 63;
+    }
+    push(result, code);
+  }
+  return result;
+}
+
+function _escaped(value) {
+  let escaped = "";
+  for i in range(0, len(value)) {
+    let character = value[i];
+    if (character == "\\" or character == "(" or character == ")") {
+      escaped += "\\" + character;
+    } else if (character == "\n") {
+      escaped += "\\n";
+    } else if (character == "\r") {
+      escaped += "\\r";
+    } else {
+      escaped += character;
+    }
+  }
+  return _latin(escaped);
+}
+
+function _rgbBytes(picture) {
+  let result = [];
+  for pixel in picture.pixels {
+    push(result, int(pixel[0]) % 256);
+    push(result, int(pixel[1]) % 256);
+    push(result, int(pixel[2]) % 256);
+  }
+  return result;
+}
+
+function create() {
+  let pages = [];
+  let images = [];
+  let current = nil;
+
+  let flip = function(page, y) {
+    return page.height - y;
+  };
+
+  let requirePage = function() {
+    if (current == nil) {
+      error("pdf: add a page first");
+    }
+  };
+
+  let build = function() {
+    if (len(pages) == 0) {
+      error("pdf: add a page before building");
+    }
+    let pageCount = len(pages);
+    let firstPage = 3;
+    let firstContent = firstPage + pageCount;
+    let fontId = firstContent + pageCount;
+    let firstImage = fontId + 1;
+    let objects = [];
+
+    push(objects, _text("<< /Type /Catalog /Pages 2 0 R >>"));
+    let kids = "";
+    for i in range(0, pageCount) {
+      kids += str(firstPage + i) + " 0 R ";
+    }
+    push(objects, _text("<< /Type /Pages /Kids [" + kids + "] /Count " + str(pageCount) + " >>"));
+
+    for i in range(0, pageCount) {
+      let page = pages[i];
+      let resources = "<< /Font << /F1 " + str(fontId) + " 0 R >>";
+      if (len(images) > 0) {
+        resources += " /XObject <<";
+        for j in range(0, len(images)) {
+          resources += " /Im" + str(j + 1) + " " + str(firstImage + j) + " 0 R";
+        }
+        resources += " >>";
+      }
+      resources += " >>";
+      push(objects, _text("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " +
+        str(page.width) + " " + str(page.height) + "] /Resources " + resources +
+        " /Contents " + str(firstContent + i) + " 0 R >>"));
+    }
+
+    for page in pages {
+      let content = page.content;
+      let object = _text("<< /Length " + str(len(content)) + " >>\nstream\n");
+      _append(object, content);
+      _append(object, _text("\nendstream"));
+      push(objects, object);
+    }
+
+    push(objects, _text("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"));
+
+    for picture in images {
+      let compressed = _compression.deflateRaw(_rgbBytes(picture));
+      let object = _text("<< /Type /XObject /Subtype /Image /Width " + str(picture.width) +
+        " /Height " + str(picture.height) + " /ColorSpace /DeviceRGB /BitsPerComponent 8" +
+        " /Filter /FlateDecode /Length " + str(len(compressed)) + " >>\nstream\n");
+      _append(object, compressed);
+      _append(object, _text("\nendstream"));
+      push(objects, object);
+    }
+
+    let output = _text("%PDF-1.4\n");
+    _append(output, [37, 226, 227, 207, 211, 10]);
+    let offsets = [];
+    for i in range(0, len(objects)) {
+      push(offsets, len(output));
+      _append(output, _text(str(i + 1) + " 0 obj\n"));
+      _append(output, objects[i]);
+      _append(output, _text("\nendobj\n"));
+    }
+    let xref = len(output);
+    _append(output, _text("xref\n0 " + str(len(objects) + 1) + "\n"));
+    _append(output, _text("0000000000 65535 f \n"));
+    for offset in offsets {
+      _append(output, _text(_pad10(offset) + " 00000 n \n"));
+    }
+    _append(output, _text("trailer\n<< /Size " + str(len(objects) + 1) +
+      " /Root 1 0 R >>\nstartxref\n" + str(xref) + "\n%%EOF\n"));
+    return output;
+  };
+
+  let doc = {
+    addPage: function(width, height) {
+      current = {width: int(width), height: int(height), content: []};
+      push(pages, current);
+      return doc;
+    },
+    text: function(content, x, y, size) {
+      requirePage();
+      _append(current.content, _latin("BT /F1 " + str(size) + " Tf " + str(x) + " " +
+        str(flip(current, y)) + " Td ("));
+      _append(current.content, _escaped(content));
+      _append(current.content, _latin(") Tj ET\n"));
+      return doc;
+    },
+    line: function(x1, y1, x2, y2) {
+      requirePage();
+      _append(current.content, _latin(str(x1) + " " + str(flip(current, y1)) + " m " +
+        str(x2) + " " + str(flip(current, y2)) + " l S\n"));
+      return doc;
+    },
+    rect: function(x, y, width, height) {
+      requirePage();
+      _append(current.content, _latin(str(x) + " " + str(flip(current, y + height)) + " " +
+        str(width) + " " + str(height) + " re S\n"));
+      return doc;
+    },
+    image: function(picture, x, y, width, height) {
+      requirePage();
+      push(images, picture);
+      let index = len(images);
+      _append(current.content, _latin("q " + str(width) + " 0 0 " + str(height) + " " +
+        str(x) + " " + str(flip(current, y + height)) + " cm /Im" + str(index) + " Do Q\n"));
+      return doc;
+    },
+    build: build,
+    save: function(path) {
+      writeFile(path, build());
+      return path;
+    },
+    pageCount: function() {
+      return len(pages);
+    },
+  };
+  return doc;
+}

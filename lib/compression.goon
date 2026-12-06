@@ -1,0 +1,503 @@
+// gzip compression and decompression in pure GOON (RFC 1951/1952).
+//
+//   let compression = import("compression");
+//
+//   let compressed = compression.gzip("hello goon");   // byte list
+//   print(compression.gunzip(compressed));              // hello goon
+//
+//   writeFile("data.gz", compression.gzip(readFile("data.txt")));
+//   let bytes = readBytes("data.gz");
+//   writeFile("data.txt", compression.gunzip(bytes));
+//
+// Inputs may be strings (encoded as UTF-8) or byte lists (0-255); outputs
+// are byte lists. Deflate uses LZ77 matches with fixed Huffman codes, and
+// inflate handles stored, fixed and dynamic Huffman blocks, so gunzip reads
+// files produced by standard tools. zlib-style wrapping is not included.
+
+let _bits = import("bits");
+let _buffer = import("buffer");
+
+let _lengthBase = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59,
+  67, 83, 99, 115, 131, 163, 195, 227, 258];
+let _lengthExtra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3,
+  4, 4, 4, 4, 5, 5, 5, 5, 0];
+let _distanceBase = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385,
+  513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+let _distanceExtra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8,
+  9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+
+function _bytes(value) {
+  if (type(value) == "list") {
+    return _buffer.fromArray(value);
+  }
+  if (type(value) == "string") {
+    return _buffer.fromString(value);
+  }
+  error("compression: expected a string or a byte list");
+}
+
+// -------------------------------- bit input --------------------------------
+
+function _reader(bytes) {
+  return {data: bytes, byte: 0, bit: 0};
+}
+
+function _readBit(state) {
+  if (state.byte >= len(state.data)) {
+    error("compression: unexpected end of data");
+  }
+  let value = state.data[state.byte];
+  let bit = floor(value / pow(2, state.bit)) % 2;
+  state.bit += 1;
+  if (state.bit == 8) {
+    state.bit = 0;
+    state.byte += 1;
+  }
+  return bit;
+}
+
+function _readBits(state, count) {
+  let value = 0;
+  for i in range(0, count) {
+    value += _readBit(state) * pow(2, i);
+  }
+  return value;
+}
+
+function _alignReader(state) {
+  if (state.bit > 0) {
+    state.bit = 0;
+    state.byte += 1;
+  }
+}
+
+// ------------------------------ Huffman trees ------------------------------
+
+function _huffman(lengths) {
+  let maxBits = 0;
+  for length in lengths {
+    if (length > maxBits) {
+      maxBits = length;
+    }
+  }
+  let counts = [];
+  for i in range(0, maxBits + 1) {
+    push(counts, 0);
+  }
+  for length in lengths {
+    if (length > 0) {
+      counts[length] += 1;
+    }
+  }
+  let nextCode = [];
+  for i in range(0, maxBits + 1) {
+    push(nextCode, 0);
+  }
+  let code = 0;
+  for width in range(1, maxBits + 1) {
+    code = (code + counts[width - 1]) * 2;
+    nextCode[width] = code;
+  }
+  let codes = {};
+  for symbol in range(0, len(lengths)) {
+    let width = lengths[symbol];
+    if (width > 0) {
+      codes[str(width) + "/" + str(nextCode[width])] = symbol;
+      nextCode[width] += 1;
+    }
+  }
+  return {codes: codes, maxBits: maxBits};
+}
+
+function _decodeSymbol(state, tree) {
+  let code = 0;
+  for width in range(1, tree.maxBits + 1) {
+    code = code * 2 + _readBit(state);
+    let key = str(width) + "/" + str(code);
+    if (has(tree.codes, key)) {
+      return tree.codes[key];
+    }
+  }
+  error("compression: invalid Huffman code");
+}
+
+function _fixedLiteralLengths() {
+  let lengths = [];
+  for symbol in range(0, 288) {
+    if (symbol <= 143) {
+      push(lengths, 8);
+    } else if (symbol <= 255) {
+      push(lengths, 9);
+    } else if (symbol <= 279) {
+      push(lengths, 7);
+    } else {
+      push(lengths, 8);
+    }
+  }
+  return lengths;
+}
+
+function _fixedDistanceLengths() {
+  let lengths = [];
+  for symbol in range(0, 32) {
+    push(lengths, 5);
+  }
+  return lengths;
+}
+
+function _dynamicTrees(state) {
+  let literalCount = _readBits(state, 5) + 257;
+  let distanceCount = _readBits(state, 5) + 1;
+  let codeCount = _readBits(state, 4) + 4;
+  let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+  let codeLengths = [];
+  for i in range(0, 19) {
+    push(codeLengths, 0);
+  }
+  for i in range(0, codeCount) {
+    codeLengths[order[i]] = _readBits(state, 3);
+  }
+  let codeTree = _huffman(codeLengths);
+  let lengths = [];
+  while (len(lengths) < literalCount + distanceCount) {
+    let symbol = _decodeSymbol(state, codeTree);
+    if (symbol < 16) {
+      push(lengths, symbol);
+    } else if (symbol == 16) {
+      if (len(lengths) == 0) {
+        error("compression: repeat with no previous length");
+      }
+      let previous = lengths[len(lengths) - 1];
+      let repeat = 3 + _readBits(state, 2);
+      for i in range(0, repeat) {
+        push(lengths, previous);
+      }
+    } else if (symbol == 17) {
+      let repeat = 3 + _readBits(state, 3);
+      for i in range(0, repeat) {
+        push(lengths, 0);
+      }
+    } else {
+      let repeat = 11 + _readBits(state, 7);
+      for i in range(0, repeat) {
+        push(lengths, 0);
+      }
+    }
+  }
+  return {
+    literal: _huffman(slice(lengths, 0, literalCount)),
+    distance: _huffman(slice(lengths, literalCount, len(lengths))),
+  };
+}
+
+// -------------------------------- inflate ----------------------------------
+
+function inflateRaw(bytes) {
+  let state = _reader(bytes);
+  let output = [];
+  let final = 0;
+  while (final == 0) {
+    final = _readBit(state);
+    let blockType = _readBits(state, 2);
+    if (blockType == 0) {
+      _alignReader(state);
+      if (state.byte + 4 > len(state.data)) {
+        error("compression: truncated stored block");
+      }
+      let length = state.data[state.byte] + state.data[state.byte + 1] * 256;
+      state.byte += 4;
+      for i in range(0, length) {
+        if (state.byte >= len(state.data)) {
+          error("compression: truncated stored block");
+        }
+        push(output, state.data[state.byte]);
+        state.byte += 1;
+      }
+    } else if (blockType == 1 or blockType == 2) {
+      let literalTree = nil;
+      let distanceTree = nil;
+      if (blockType == 1) {
+        literalTree = _huffman(_fixedLiteralLengths());
+        distanceTree = _huffman(_fixedDistanceLengths());
+      } else {
+        let trees = _dynamicTrees(state);
+        literalTree = trees.literal;
+        distanceTree = trees.distance;
+      }
+      while (true) {
+        let symbol = _decodeSymbol(state, literalTree);
+        if (symbol < 256) {
+          push(output, symbol);
+        } else if (symbol == 256) {
+          break;
+        } else {
+          let lengthIndex = symbol - 257;
+          if (lengthIndex >= len(_lengthBase)) {
+            error("compression: invalid length code");
+          }
+          let length = _lengthBase[lengthIndex] + _readBits(state, _lengthExtra[lengthIndex]);
+          let distanceSymbol = _decodeSymbol(state, distanceTree);
+          if (distanceSymbol >= len(_distanceBase)) {
+            error("compression: invalid distance code");
+          }
+          let distance = _distanceBase[distanceSymbol] + _readBits(state, _distanceExtra[distanceSymbol]);
+          let start = len(output) - distance;
+          if (start < 0) {
+            error("compression: distance goes before the output");
+          }
+          for i in range(0, length) {
+            push(output, output[start + i]);
+          }
+        }
+      }
+    } else {
+      error("compression: invalid block type");
+    }
+  }
+  return output;
+}
+
+// -------------------------------- bit output -------------------------------
+
+function _writer() {
+  return {bytes: [], current: 0, bit: 0};
+}
+
+function _writeBit(state, bit) {
+  if (bit == 1) {
+    state.current += pow(2, state.bit);
+  }
+  state.bit += 1;
+  if (state.bit == 8) {
+    push(state.bytes, state.current);
+    state.current = 0;
+    state.bit = 0;
+  }
+}
+
+function _writeBits(state, value, count) {
+  for i in range(0, count) {
+    _writeBit(state, floor(value / pow(2, i)) % 2);
+  }
+}
+
+// Huffman codes are written most significant bit first.
+function _writeCode(state, code, width) {
+  for i in range(width - 1, -1, -1) {
+    _writeBit(state, floor(code / pow(2, i)) % 2);
+  }
+}
+
+function _flush(state) {
+  if (state.bit > 0) {
+    push(state.bytes, state.current);
+    state.current = 0;
+    state.bit = 0;
+  }
+  return state.bytes;
+}
+
+function _fixedLiteralCode(symbol) {
+  if (symbol <= 143) {
+    return {code: 48 + symbol, width: 8};
+  }
+  if (symbol <= 255) {
+    return {code: 400 + (symbol - 144), width: 9};
+  }
+  if (symbol <= 279) {
+    return {code: symbol - 256, width: 7};
+  }
+  return {code: 192 + (symbol - 280), width: 8};
+}
+
+function _lengthCode(length) {
+  for i in range(0, len(_lengthBase)) {
+    let maximum = _lengthBase[i] + pow(2, _lengthExtra[i]) - 1;
+    if (length >= _lengthBase[i] and length <= maximum) {
+      return i;
+    }
+  }
+  error("compression: match length out of range");
+}
+
+function _distanceCode(distance) {
+  for i in range(0, len(_distanceBase)) {
+    let maximum = _distanceBase[i] + pow(2, _distanceExtra[i]) - 1;
+    if (distance >= _distanceBase[i] and distance <= maximum) {
+      return i;
+    }
+  }
+  error("compression: match distance out of range");
+}
+
+// -------------------------------- LZ77 -------------------------------------
+
+function _chainKey(bytes, position) {
+  return str(bytes[position]) + "," + str(bytes[position + 1]) + "," + str(bytes[position + 2]);
+}
+
+function _addChain(chains, bytes, position) {
+  if (position + 2 >= len(bytes)) {
+    return;
+  }
+  let key = _chainKey(bytes, position);
+  if (not has(chains, key)) {
+    chains[key] = [];
+  }
+  push(chains[key], position);
+}
+
+function _tokens(bytes) {
+  let tokens = [];
+  let chains = {};
+  let i = 0;
+  while (i < len(bytes)) {
+    let bestLength = 0;
+    let bestDistance = 0;
+    if (i + 2 < len(bytes)) {
+      let key = _chainKey(bytes, i);
+      if (has(chains, key)) {
+        let candidates = chains[key];
+        let checked = 0;
+        for j in range(len(candidates) - 1, -1, -1) {
+          if (checked >= 16) {
+            break;
+          }
+          checked += 1;
+          let position = candidates[j];
+          let distance = i - position;
+          if (distance > 32768) {
+            break;
+          }
+          let length = 0;
+          while (length < 258 and i + length < len(bytes) and
+                 bytes[position + length] == bytes[i + length]) {
+            length += 1;
+          }
+          if (length > bestLength) {
+            bestLength = length;
+            bestDistance = distance;
+          }
+        }
+      }
+    }
+    if (bestLength >= 3) {
+      push(tokens, {length: bestLength, distance: bestDistance});
+      for k in range(0, bestLength) {
+        _addChain(chains, bytes, i + k);
+      }
+      i += bestLength;
+    } else {
+      push(tokens, {literal: bytes[i]});
+      _addChain(chains, bytes, i);
+      i += 1;
+    }
+  }
+  return tokens;
+}
+
+function deflateRaw(bytes) {
+  let data = _bytes(bytes);
+  let state = _writer();
+  _writeBit(state, 1);
+  _writeBits(state, 1, 2);
+  for token in _tokens(data) {
+    if (has(token, "literal")) {
+      let info = _fixedLiteralCode(token.literal);
+      _writeCode(state, info.code, info.width);
+    } else {
+      let lengthIndex = _lengthCode(token.length);
+      let info = _fixedLiteralCode(257 + lengthIndex);
+      _writeCode(state, info.code, info.width);
+      _writeBits(state, token.length - _lengthBase[lengthIndex], _lengthExtra[lengthIndex]);
+      let distanceIndex = _distanceCode(token.distance);
+      _writeCode(state, distanceIndex, 5);
+      _writeBits(state, token.distance - _distanceBase[distanceIndex], _distanceExtra[distanceIndex]);
+    }
+  }
+  let end = _fixedLiteralCode(256);
+  _writeCode(state, end.code, end.width);
+  return _flush(state);
+}
+
+// --------------------------------- gzip ------------------------------------
+
+// CRC-32 (the gzip/zlib polynomial) over a string or byte list.
+function crc32(value) {
+  let data = _bytes(value);
+  let crc = 4294967295;
+  for byte in data {
+    crc = _bits.bitXor(crc, byte);
+    for i in range(0, 8) {
+      if (crc % 2 == 1) {
+        crc = _bits.bitXor(floor(crc / 2), 3988292384);
+      } else {
+        crc = floor(crc / 2);
+      }
+    }
+  }
+  return _bits.bitXor(crc, 4294967295);
+}
+
+// Compresses a string or byte list into a gzip byte list.
+function gzip(value) {
+  let data = _bytes(value);
+  let output = [31, 139, 8, 0, 0, 0, 0, 0, 0, 255];
+  for byte in deflateRaw(data) {
+    push(output, byte);
+  }
+  let checksum = crc32(data);
+  for shift in range(0, 4) {
+    push(output, floor(checksum / pow(256, shift)) % 256);
+  }
+  for shift in range(0, 4) {
+    push(output, floor(len(data) / pow(256, shift)) % 256);
+  }
+  return output;
+}
+
+// Decompresses one gzip member into a byte list, verifying the checksum.
+function gunzip(value) {
+  let data = _bytes(value);
+  if (len(data) < 18) {
+    error("compression: gzip data is too short");
+  }
+  if (data[0] != 31 or data[1] != 139) {
+    error("compression: not gzip data");
+  }
+  if (data[2] != 8) {
+    error("compression: unsupported gzip method " + str(data[2]));
+  }
+  let flags = data[3];
+  let position = 10;
+  if (_bits.bitAnd(flags, 4) == 4) {
+    let extraLength = data[position] + data[position + 1] * 256;
+    position += 2 + extraLength;
+  }
+  if (_bits.bitAnd(flags, 8) == 8) {
+    while (position < len(data) and data[position] != 0) {
+      position += 1;
+    }
+    position += 1;
+  }
+  if (_bits.bitAnd(flags, 16) == 16) {
+    while (position < len(data) and data[position] != 0) {
+      position += 1;
+    }
+    position += 1;
+  }
+  if (_bits.bitAnd(flags, 2) == 2) {
+    position += 2;
+  }
+  let trailer = len(data) - 8;
+  if (position > trailer) {
+    error("compression: invalid gzip header");
+  }
+  let output = inflateRaw(slice(data, position, trailer));
+  let expectedChecksum = data[trailer] + data[trailer + 1] * 256 +
+    data[trailer + 2] * 65536 + data[trailer + 3] * 16777216;
+  if (crc32(output) != expectedChecksum) {
+    error("compression: gzip checksum mismatch");
+  }
+  return output;
+}

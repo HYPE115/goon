@@ -1,0 +1,349 @@
+// XML parsing and building in pure GOON.
+//
+//   let xml = import("xml");
+//
+//   let doc = xml.parseXml(readFile("pom.xml"));
+//   print(doc.tag, doc.attributes);
+//
+//   print(xml.toXml(xml.element("note", {id: "1"}, ["hello"])));
+//   print(xml.toXmlDocument(doc));
+//   print(xml.toXmlPretty(doc));
+//
+// Nodes are maps: {tag, attributes, children}. Children are element maps or
+// text strings (CDATA becomes text too). Comments, processing instructions
+// and the XML declaration are skipped by the parser; whitespace-only text
+// between elements is dropped. Entities (&amp; &lt; &gt; &quot; &apos;,
+// &#NN; and &#xHH;) are decoded on parse and escaped again on build.
+
+function _hexValue(text) {
+  let value = 0;
+  for i in range(0, len(text)) {
+    let digit = indexOf("0123456789abcdef", lower(text[i]));
+    if (digit < 0) {
+      error("xml: invalid hex escape");
+    }
+    value = value * 16 + digit;
+  }
+  return value;
+}
+
+function _decodeEntities(text) {
+  if (not contains(text, "&")) {
+    return text;
+  }
+  let out = "";
+  let i = 0;
+  while (i < len(text)) {
+    if (text[i] != "&") {
+      out += text[i];
+      i += 1;
+      continue;
+    }
+    let end = indexOf(slice(text, i, len(text)), ";");
+    if (end < 0) {
+      out += text[i];
+      i += 1;
+      continue;
+    }
+    let entity = slice(text, i + 1, i + end);
+    if (entity == "amp") {
+      out += "&";
+    } else if (entity == "lt") {
+      out += "<";
+    } else if (entity == "gt") {
+      out += ">";
+    } else if (entity == "quot") {
+      out += "\"";
+    } else if (entity == "apos") {
+      out += "'";
+    } else if (startsWith(entity, "#x") or startsWith(entity, "#X")) {
+      out += chr(_hexValue(slice(entity, 2, len(entity))));
+    } else if (startsWith(entity, "#")) {
+      out += chr(num(slice(entity, 1, len(entity))));
+    } else {
+      out += "&" + entity + ";";
+    }
+    i += end + 1;
+  }
+  return out;
+}
+
+function _parseOpenTag(text, index) {
+  let i = index + 1;
+  let start = i;
+  while (i < len(text) and text[i] != " " and text[i] != "\t" and text[i] != "\n" and
+         text[i] != "\r" and text[i] != ">" and text[i] != "/") {
+    i += 1;
+  }
+  let tag = slice(text, start, i);
+  if (len(tag) == 0) {
+    error("xml: empty tag name");
+  }
+  let attributes = {};
+  while (i < len(text)) {
+    while (i < len(text) and (text[i] == " " or text[i] == "\t" or text[i] == "\n" or text[i] == "\r")) {
+      i += 1;
+    }
+    if (i >= len(text)) {
+      error("xml: unterminated tag '" + tag + "'");
+    }
+    if (text[i] == ">") {
+      return {node: {tag: tag, attributes: attributes, children: []}, selfClosing: false, next: i + 1};
+    }
+    if (text[i] == "/") {
+      if (i + 1 < len(text) and text[i + 1] == ">") {
+        return {node: {tag: tag, attributes: attributes, children: []}, selfClosing: true, next: i + 2};
+      }
+      error("xml: expected '>' after '/'");
+    }
+    let nameStart = i;
+    while (i < len(text) and text[i] != "=" and text[i] != " " and text[i] != "\t" and
+           text[i] != "\n" and text[i] != "\r" and text[i] != ">" and text[i] != "/") {
+      i += 1;
+    }
+    let name = slice(text, nameStart, i);
+    while (i < len(text) and (text[i] == " " or text[i] == "\t" or text[i] == "\n" or text[i] == "\r")) {
+      i += 1;
+    }
+    if (i >= len(text) or text[i] != "=") {
+      error("xml: attribute '" + name + "' has no value");
+    }
+    i += 1;
+    while (i < len(text) and (text[i] == " " or text[i] == "\t" or text[i] == "\n" or text[i] == "\r")) {
+      i += 1;
+    }
+    if (i >= len(text) or (text[i] != "\"" and text[i] != "'")) {
+      error("xml: attribute '" + name + "' must be quoted");
+    }
+    let quote = text[i];
+    i += 1;
+    let valueStart = i;
+    while (i < len(text) and text[i] != quote) {
+      i += 1;
+    }
+    if (i >= len(text)) {
+      error("xml: unterminated attribute value");
+    }
+    attributes[name] = _decodeEntities(slice(text, valueStart, i));
+    i += 1;
+  }
+  error("xml: unterminated tag '" + tag + "'");
+}
+
+function parseXml(text) {
+  let root = nil;
+  let stack = [];
+  let i = 0;
+  while (i < len(text)) {
+    if (text[i] != "<") {
+      let start = i;
+      while (i < len(text) and text[i] != "<") {
+        i += 1;
+      }
+      let raw = slice(text, start, i);
+      if (len(trim(raw)) > 0 and len(stack) > 0) {
+        push(stack[len(stack) - 1].children, _decodeEntities(raw));
+      }
+      continue;
+    }
+    let rest = slice(text, i, len(text));
+    if (startsWith(rest, "<!--")) {
+      let end = indexOf(rest, "-->");
+      if (end < 0) {
+        error("xml: unterminated comment");
+      }
+      i += end + 3;
+    } else if (startsWith(rest, "<![CDATA[")) {
+      let end = indexOf(rest, "]]>");
+      if (end < 0) {
+        error("xml: unterminated CDATA");
+      }
+      if (len(stack) > 0) {
+        push(stack[len(stack) - 1].children, slice(rest, 9, end));
+      }
+      i += end + 3;
+    } else if (startsWith(rest, "<?")) {
+      let end = indexOf(rest, "?>");
+      if (end < 0) {
+        error("xml: unterminated processing instruction");
+      }
+      i += end + 2;
+    } else if (startsWith(rest, "<!")) {
+      let end = indexOf(rest, ">");
+      if (end < 0) {
+        error("xml: unterminated declaration");
+      }
+      i += end + 1;
+    } else if (startsWith(rest, "</")) {
+      let end = indexOf(rest, ">");
+      if (end < 0) {
+        error("xml: unterminated closing tag");
+      }
+      let name = trim(slice(rest, 2, end));
+      let expected = "nothing";
+      if (len(stack) > 0) {
+        expected = stack[len(stack) - 1].tag;
+      }
+      if (len(stack) == 0 or expected != name) {
+        error("xml: closing tag '" + name + "' does not match '" + expected + "'");
+      }
+      pop(stack);
+      i += end + 1;
+    } else {
+      let parsed = _parseOpenTag(text, i);
+      if (len(stack) == 0) {
+        if (root != nil) {
+          error("xml: more than one root element");
+        }
+        root = parsed.node;
+      } else {
+        push(stack[len(stack) - 1].children, parsed.node);
+      }
+      if (not parsed.selfClosing) {
+        push(stack, parsed.node);
+      }
+      i = parsed.next;
+    }
+  }
+  if (len(stack) > 0) {
+    error("xml: unclosed tag '" + stack[len(stack) - 1].tag + "'");
+  }
+  if (root == nil) {
+    error("xml: no root element");
+  }
+  return root;
+}
+
+// -------------------------------- building ---------------------------------
+
+function element(tag, attributes, children) {
+  let attrs = attributes;
+  if (attrs == nil) {
+    attrs = {};
+  }
+  let kids = children;
+  if (kids == nil) {
+    kids = [];
+  }
+  return {tag: tag, attributes: attrs, children: kids};
+}
+
+function _escapeText(text) {
+  let out = "";
+  for i in range(0, len(text)) {
+    let character = text[i];
+    if (character == "&") {
+      out += "&amp;";
+    } else if (character == "<") {
+      out += "&lt;";
+    } else if (character == ">") {
+      out += "&gt;";
+    } else {
+      out += character;
+    }
+  }
+  return out;
+}
+
+function _escapeAttribute(text) {
+  let out = "";
+  for i in range(0, len(text)) {
+    let character = text[i];
+    if (character == "&") {
+      out += "&amp;";
+    } else if (character == "<") {
+      out += "&lt;";
+    } else if (character == ">") {
+      out += "&gt;";
+    } else if (character == "\"") {
+      out += "&quot;";
+    } else if (character == "'") {
+      out += "&apos;";
+    } else {
+      out += character;
+    }
+  }
+  return out;
+}
+
+function _openTag(node) {
+  let out = "<" + node.tag;
+  for key in node.attributes {
+    out += " " + key + "=\"" + _escapeAttribute(str(node.attributes[key])) + "\"";
+  }
+  return out;
+}
+
+function _renderNode(node) {
+  let kind = type(node);
+  if (kind == "string") {
+    return _escapeText(node);
+  }
+  if (kind == "number" or kind == "boolean") {
+    return _escapeText(str(node));
+  }
+  if (kind == "nil") {
+    return "";
+  }
+  if (kind == "list") {
+    let out = "";
+    for item in node {
+      out += _renderNode(item);
+    }
+    return out;
+  }
+  let out = _openTag(node);
+  if (len(node.children) == 0) {
+    return out + "/>";
+  }
+  out += ">";
+  for child in node.children {
+    out += _renderNode(child);
+  }
+  return out + "</" + node.tag + ">";
+}
+
+function toXml(node) {
+  return _renderNode(node);
+}
+
+function toXmlDocument(node) {
+  return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + _renderNode(node) + "\n";
+}
+
+function _pretty(node, depth) {
+  let pad = "";
+  for i in range(0, depth) {
+    pad += "  ";
+  }
+  if (type(node) != "map") {
+    return pad + _renderNode(node);
+  }
+  let open = _openTag(node);
+  if (len(node.children) == 0) {
+    return pad + open + "/>";
+  }
+  let allText = true;
+  for child in node.children {
+    let kind = type(child);
+    if (kind == "map" or kind == "list") {
+      allText = false;
+    }
+  }
+  if (allText) {
+    let inner = "";
+    for child in node.children {
+      inner += _renderNode(child);
+    }
+    return pad + open + ">" + inner + "</" + node.tag + ">";
+  }
+  let out = pad + open + ">";
+  for child in node.children {
+    out += "\n" + _pretty(child, depth + 1);
+  }
+  return out + "\n" + pad + "</" + node.tag + ">";
+}
+
+function toXmlPretty(node) {
+  return _pretty(node, 0) + "\n";
+}

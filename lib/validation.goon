@@ -2,6 +2,7 @@
 //
 //   let v = import("validation");
 //   print(v.isEmail("ada@example.com"));   // true
+//   print(v.isUuid("018f6f9a-7c3e-7d2a-9b1e-4f5c8d9e0a12")); // true
 //   print(v.missing({name: ""}, ["name"])); // ["name"]
 //
 // These are intentionally simple predicates, not full standards parsers.
@@ -98,6 +99,166 @@ function isIdentifier(text) {
     if (not ok) { return false; }
   }
   return true;
+}
+
+function _isHexDigit(ch) {
+  let value = lower(ch);
+  return (value >= "0" and value <= "9") or (value >= "a" and value <= "f");
+}
+
+// Lowercase words separated by single hyphens: "my-post-42".
+function isSlug(text) {
+  let value = trim(text);
+  if (len(value) == 0) { return false; }
+  let previousHyphen = true;
+  for ch in value {
+    let ok = (ch >= "a" and ch <= "z") or (ch >= "0" and ch <= "9") or ch == "-";
+    if (not ok) { return false; }
+    if (ch == "-" and previousHyphen) { return false; }
+    previousHyphen = ch == "-";
+  }
+  return not previousHyphen;
+}
+
+// CSS hex color with a leading "#": #RGB, #RGBA, #RRGGBB or #RRGGBBAA.
+function isHexColor(text) {
+  let value = trim(text);
+  if (not startsWith(value, "#")) { return false; }
+  let digits = slice(value, 1, len(value));
+  if (not contains([3, 4, 6, 8], len(digits))) { return false; }
+  for ch in digits {
+    if (not _isHexDigit(ch)) { return false; }
+  }
+  return true;
+}
+
+// Canonical UUID: 8-4-4-4-12 hexadecimal groups, any version.
+function isUuid(text) {
+  let value = lower(trim(text));
+  if (len(value) != 36) { return false; }
+  for i in range(0, 36) {
+    let ch = value[i];
+    if (i == 8 or i == 13 or i == 18 or i == 23) {
+      if (ch != "-") { return false; }
+    } else if (not _isHexDigit(ch)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Credit card number with the Luhn checksum. Spaces and hyphens are allowed
+// as separators; the digit count must be 12-19.
+function isCreditCard(text) {
+  let digits = "";
+  for ch in text {
+    if (ch >= "0" and ch <= "9") {
+      digits += ch;
+    } else if (ch != " " and ch != "-") {
+      return false;
+    }
+  }
+  if (len(digits) < 12 or len(digits) > 19) { return false; }
+  let sum = 0;
+  let doubled = false;
+  for i in range(len(digits) - 1, -1, -1) {
+    let value = ord(digits[i]) - ord("0");
+    if (doubled) {
+      value = value * 2;
+      if (value > 9) { value -= 9; }
+    }
+    sum += value;
+    doubled = not doubled;
+  }
+  return sum % 10 == 0;
+}
+
+function isIpv4(text) {
+  let value = trim(text);
+  let labels = split(value, ".");
+  if (len(labels) != 4) { return false; }
+  for label in labels {
+    if (len(label) == 0 or len(label) > 3) { return false; }
+    for ch in label {
+      if (ch < "0" or ch > "9") { return false; }
+    }
+    if (len(label) > 1 and label[0] == "0") { return false; }
+    let number = num(label);
+    if (number > 255) { return false; }
+  }
+  return true;
+}
+
+function _ipv6Groups(part) {
+  if (len(part) == 0) { return 0; }
+  let count = 0;
+  for group in split(part, ":") {
+    if (len(group) == 0 or len(group) > 4) { return -1; }
+    for ch in group {
+      if (not _isHexDigit(ch)) { return -1; }
+    }
+    count += 1;
+  }
+  return count;
+}
+
+// IPv6 with optional "::" compression and an embedded IPv4 tail.
+function isIpv6(text) {
+  let value = trim(text);
+  if (len(value) == 0 or contains(value, "%")) { return false; }
+  for ch in value {
+    if (not _isHexDigit(ch) and ch != ":" and ch != ".") { return false; }
+  }
+  if (contains(value, ".")) {
+    let colon = -1;
+    for i in range(0, len(value)) {
+      if (value[i] == ":") { colon = i; }
+    }
+    if (colon < 0 or not isIpv4(slice(value, colon + 1, len(value)))) {
+      return false;
+    }
+    value = slice(value, 0, colon + 1) + "0:0";
+  }
+  let doubleAt = indexOf(value, "::");
+  if (doubleAt >= 0) {
+    if (indexOf(slice(value, doubleAt + 2, len(value)), "::") >= 0) { return false; }
+    let left = _ipv6Groups(slice(value, 0, doubleAt));
+    let right = _ipv6Groups(slice(value, doubleAt + 2, len(value)));
+    if (left < 0 or right < 0) { return false; }
+    return left + right < 8;
+  }
+  return _ipv6Groups(value) == 8;
+}
+
+// Standard base64 (RFC 4648, "+/" alphabet) with correct padding. The empty
+// string is accepted: it is the encoding of zero bytes.
+function isBase64(text) {
+  let value = trim(text);
+  if (len(value) == 0) { return true; }
+  if (len(value) % 4 != 0) { return false; }
+  let padding = 0;
+  for i in range(0, len(value)) {
+    let ch = value[i];
+    if (ch == "=") {
+      if (i < len(value) - 2) { return false; }
+      padding += 1;
+      if (padding > 2) { return false; }
+    } else {
+      if (padding > 0) { return false; }
+      let ok = (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or
+        (ch >= "0" and ch <= "9") or ch == "+" or ch == "/";
+      if (not ok) { return false; }
+    }
+  }
+  return true;
+}
+
+// True when jsonParse accepts the text.
+function isJson(text) {
+  let outcome = try(function() {
+    return jsonParse(text);
+  });
+  return outcome.ok;
 }
 
 function minLength(text, minimum) {

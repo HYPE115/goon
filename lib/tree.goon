@@ -1,0 +1,91 @@
+// A general tree of nodes.
+//
+//   let tree = import("tree");
+//   let root = tree.node("root");
+//   let a = tree.insert(root, "a");
+//   tree.insert(a, "a1");
+//   tree.insert(root, "b");
+//   tree.depth(root);    // 3
+//   tree.walk(root, function(node) { print(node.value); });
+//   tree.leaves(root);  // nodes without children
+//
+// A node is {value, children}. insert accepts either a node or a raw value
+// (which is wrapped in a new node) and returns the inserted node.
+
+function node(value) {
+  return {value: value, children: []};
+}
+
+function _isNode(value) {
+  return type(value) == "map" and has(value, "value") and has(value, "children");
+}
+
+// Add a child to `parent`. Returns the inserted node.
+function insert(parent, child) {
+  let added = child;
+  if (not _isNode(child)) {
+    added = node(child);
+  }
+  push(parent.children, added);
+  return added;
+}
+
+// Remove the first direct child equal to `child` (a node or a value).
+// Returns true when one was removed.
+function remove(parent, child) {
+  for i in range(0, len(parent.children)) {
+    let candidate = parent.children[i];
+    let found = candidate == child;
+    if (not found and not _isNode(child)) {
+      found = candidate.value == child;
+    }
+    if (found) {
+      let remaining = [];
+      for j in range(0, len(parent.children)) {
+        if (j != i) {
+          push(remaining, parent.children[j]);
+        }
+      }
+      parent.children = remaining;
+      return true;
+    }
+  }
+  return false;
+}
+
+// Visit every node, parents before children.
+function walk(root, callback) {
+  callback(root);
+  for child in root.children {
+    walk(child, callback);
+  }
+}
+
+// Number of levels: 1 for a lone node.
+function depth(root) {
+  let deepest = 0;
+  for child in root.children {
+    let childDepth = depth(child);
+    if (childDepth > deepest) {
+      deepest = childDepth;
+    }
+  }
+  return deepest + 1;
+}
+
+function _collectLeaves(current, result) {
+  if (len(current.children) == 0) {
+    push(result, current);
+    return;
+  }
+  for child in current.children {
+    _collectLeaves(child, result);
+  }
+}
+
+// The nodes without children, left to right.
+function leaves(root) {
+  let result = [];
+  _collectLeaves(root, result);
+  return result;
+}
