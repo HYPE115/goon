@@ -1,0 +1,159 @@
+// URL and query-string helpers.
+//
+//   let u = import("url");
+//   print(u.encode("hello world"));      // hello%20world
+//   print(u.parseQuery("a=1&b=two"));    // {a: "1", b: "two"}
+//
+// Percent-encoding works on ASCII. Characters above code point 255 are left
+// as-is (an IRI), because GOON strings do not expose UTF-8 bytes.
+
+let _hex = "0123456789ABCDEF";
+
+function _isUnreserved(ch) {
+  if (ch >= "a" and ch <= "z") { return true; }
+  if (ch >= "A" and ch <= "Z") { return true; }
+  if (ch >= "0" and ch <= "9") { return true; }
+  return contains(["-", "_", ".", "~"], ch);
+}
+
+function _hexValue(ch) {
+  let index = indexOf(_hex, upper(ch));
+  if (index < 0) { return -1; }
+  return index;
+}
+
+function encode(text) {
+  let result = "";
+  for i in range(0, len(text)) {
+    let ch = text[i];
+    if (_isUnreserved(ch)) {
+      result += ch;
+    } else if (ch == " ") {
+      result += "%20";
+    } else {
+      let code = ord(ch);
+      if (code <= 255) {
+        let high = int(code / 16);
+        let low = int(code % 16);
+        result += "%" + _hex[high] + _hex[low];
+      } else {
+        result += ch;
+      }
+    }
+  }
+  return result;
+}
+
+function decode(text) {
+  let result = "";
+  let i = 0;
+  while (i < len(text)) {
+    let ch = text[i];
+    if (ch == "%" and i + 2 < len(text)) {
+      let high = _hexValue(text[i + 1]);
+      let low = _hexValue(text[i + 2]);
+      if (high >= 0 and low >= 0) {
+        result += chr(high * 16 + low);
+        i += 3;
+        continue;
+      }
+    }
+    result += ch;
+    i += 1;
+  }
+  return result;
+}
+
+function parseQuery(query) {
+  let result = {};
+  let text = query;
+  if (startsWith(text, "?")) {
+    text = slice(text, 1, len(text));
+  }
+  if (len(text) == 0) {
+    return result;
+  }
+  for part in split(text, "&") {
+    if (len(part) == 0) { continue; }
+    let equals = indexOf(part, "=");
+    let key = part;
+    let value = "";
+    if (equals >= 0) {
+      key = slice(part, 0, equals);
+      value = slice(part, equals + 1, len(part));
+    }
+    key = decode(replace(key, "+", " "));
+    value = decode(replace(value, "+", " "));
+    result[key] = value;
+  }
+  return result;
+}
+
+function buildQuery(params) {
+  let parts = [];
+  for key in keys(params) {
+    let value = params[key];
+    if (value != nil) {
+      push(parts, encode(key) + "=" + encode(str(value)));
+    }
+  }
+  return join(parts, "&");
+}
+
+function parseUrl(address) {
+  let result = {
+    scheme: "",
+    authority: "",
+    host: "",
+    port: "",
+    path: "",
+    query: "",
+    fragment: ""
+  };
+  let rest = address;
+
+  let schemeEnd = indexOf(rest, "://");
+  if (schemeEnd >= 0) {
+    result.scheme = lower(slice(rest, 0, schemeEnd));
+    rest = slice(rest, schemeEnd + 3, len(rest));
+  }
+
+  let hash = indexOf(rest, "#");
+  if (hash >= 0) {
+    result.fragment = slice(rest, hash + 1, len(rest));
+    rest = slice(rest, 0, hash);
+  }
+
+  let question = indexOf(rest, "?");
+  if (question >= 0) {
+    result.query = slice(rest, question + 1, len(rest));
+    rest = slice(rest, 0, question);
+  }
+
+  let slash = indexOf(rest, "/");
+  let authority = rest;
+  if (slash >= 0) {
+    authority = slice(rest, 0, slash);
+    result.path = slice(rest, slash, len(rest));
+  }
+  result.authority = authority;
+
+  let colon = indexOf(authority, ":");
+  if (colon >= 0) {
+    result.host = slice(authority, 0, colon);
+    result.port = slice(authority, colon + 1, len(authority));
+  } else {
+    result.host = authority;
+  }
+  return result;
+}
+
+function joinUrl(base, part) {
+  if (endsWith(base, "/") and startsWith(part, "/")) {
+    return base + slice(part, 1, len(part));
+  }
+  if (not endsWith(base, "/") and not startsWith(part, "/")) {
+    return base + "/" + part;
+  }
+  return base + part;
+}

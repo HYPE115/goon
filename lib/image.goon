@@ -1,0 +1,177 @@
+// In-memory RGB image buffer with PPM export. Pure GOON, no Win32.
+//
+//   let img = import("image");
+//   let pic = img.create(64, 64, [11, 12, 9]);
+//   img.fillCircle(pic, 32, 32, 20, [200, 240, 74]);
+//   img.savePpm(pic, "out.ppm");
+//
+// Colors are [r, g, b] or [r, g, b, a]; alpha is kept but not blended.
+
+function create(width, height, color) {
+  let pixels = [];
+  for i in range(0, width * height) {
+    push(pixels, color);
+  }
+  return {width: width, height: height, pixels: pixels};
+}
+
+function blank(width, height) {
+  return create(width, height, [0, 0, 0]);
+}
+
+function _index(image, x, y) {
+  let px = int(x);
+  let py = int(y);
+  if (px < 0 or py < 0 or px >= image.width or py >= image.height) {
+    return -1;
+  }
+  return py * image.width + px;
+}
+
+function get(image, x, y) {
+  let index = _index(image, x, y);
+  if (index < 0) { return nil; }
+  return image.pixels[index];
+}
+
+function set(image, x, y, color) {
+  let index = _index(image, x, y);
+  if (index >= 0) {
+    image.pixels[index] = color;
+  }
+}
+
+function fill(image, color) {
+  for y in range(0, image.height) {
+    for x in range(0, image.width) {
+      set(image, x, y, color);
+    }
+  }
+}
+
+function fillRect(image, x, y, width, height, color) {
+  for py in range(0, height) {
+    for px in range(0, width) {
+      set(image, x + px, y + py, color);
+    }
+  }
+}
+
+function drawRect(image, x, y, width, height, color) {
+  for px in range(0, width) {
+    set(image, x + px, y, color);
+    set(image, x + px, y + height - 1, color);
+  }
+  for py in range(0, height) {
+    set(image, x, y + py, color);
+    set(image, x + width - 1, y + py, color);
+  }
+}
+
+function line(image, x0, y0, x1, y1, color) {
+  let ax = int(x0);
+  let ay = int(y0);
+  let bx = int(x1);
+  let by = int(y1);
+  let dx = abs(bx - ax);
+  let dy = -abs(by - ay);
+  let sx = 1;
+  if (ax > bx) { sx = -1; }
+  let sy = 1;
+  if (ay > by) { sy = -1; }
+  let err = dx + dy;
+  while (true) {
+    set(image, ax, ay, color);
+    if (ax == bx and ay == by) { break; }
+    let e2 = 2 * err;
+    if (e2 >= dy) {
+      err += dy;
+      ax += sx;
+    }
+    if (e2 <= dx) {
+      err += dx;
+      ay += sy;
+    }
+  }
+}
+
+function circle(image, cx, cy, radius, color) {
+  let x = int(radius);
+  let y = 0;
+  let err = 0;
+  while (x >= y) {
+    set(image, cx + x, cy + y, color);
+    set(image, cx + y, cy + x, color);
+    set(image, cx - y, cy + x, color);
+    set(image, cx - x, cy + y, color);
+    set(image, cx - x, cy - y, color);
+    set(image, cx - y, cy - x, color);
+    set(image, cx + y, cy - x, color);
+    set(image, cx + x, cy - y, color);
+    y += 1;
+    if (err <= 0) {
+      err += 2 * y + 1;
+    }
+    if (err > 0) {
+      x -= 1;
+      err -= 2 * x + 1;
+    }
+  }
+}
+
+function fillCircle(image, cx, cy, radius, color) {
+  let r = int(radius);
+  for dy in range(-r, r + 1) {
+    let span = int(sqrt(r * r - dy * dy));
+    for dx in range(-span, span + 1) {
+      set(image, cx + dx, cy + dy, color);
+    }
+  }
+}
+
+function _channel(value) {
+  let result = int(round(value));
+  if (result < 0) { return 0; }
+  if (result > 255) { return 255; }
+  return result;
+}
+
+function _mix(from, to, amount) {
+  let t = amount;
+  if (t < 0) { t = 0; }
+  if (t > 1) { t = 1; }
+  return [
+    _channel(from[0] + (to[0] - from[0]) * t),
+    _channel(from[1] + (to[1] - from[1]) * t),
+    _channel(from[2] + (to[2] - from[2]) * t)
+  ];
+}
+
+function gradient(image, x, y, width, height, from, to, vertical) {
+  for py in range(0, height) {
+    for px in range(0, width) {
+      let amount = px / (width - 1);
+      if (vertical) { amount = py / (height - 1); }
+      set(image, x + px, y + py, _mix(from, to, amount));
+    }
+  }
+}
+
+function toPpm(image) {
+  let lines = ["P3", str(image.width) + " " + str(image.height), "255"];
+  for y in range(0, image.height) {
+    let row = [];
+    for x in range(0, image.width) {
+      let color = get(image, x, y);
+      if (color == nil) { color = [0, 0, 0]; }
+      push(row, str(_channel(color[0])) + " " + str(_channel(color[1])) + " " + str(_channel(color[2])));
+    }
+    push(lines, join(row, "   "));
+  }
+  return join(lines, "\n") + "\n";
+}
+
+function savePpm(image, path) {
+  writeFile(path, toPpm(image));
+  return path;
+}

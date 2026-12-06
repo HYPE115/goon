@@ -1,0 +1,131 @@
+// Semantic version parsing and comparison (https://semver.org).
+//
+//   let v = import("semver");
+//   print(v.compare("1.2.3", "1.10.0"));   // -1
+//   print(v.format(v.bumpMinor(v.parse("1.2.3"))));   // 1.3.0
+//
+// Build metadata (+sha) is kept but ignored for precedence, as the spec says.
+
+function _isDigits(text) {
+  if (len(text) == 0) { return false; }
+  for i in range(0, len(text)) {
+    if (text[i] < "0" or text[i] > "9") { return false; }
+  }
+  return true;
+}
+
+function _number(part, source) {
+  if (not _isDigits(part)) {
+    error("invalid version '" + source + "'");
+  }
+  return int(num(part));
+}
+
+function parse(text) {
+  let value = trim(text);
+  if (startsWith(value, "v") or startsWith(value, "V")) {
+    value = slice(value, 1, len(value));
+  }
+
+  let build = "";
+  let plus = indexOf(value, "+");
+  if (plus >= 0) {
+    build = slice(value, plus + 1, len(value));
+    value = slice(value, 0, plus);
+  }
+
+  let prerelease = "";
+  let dash = indexOf(value, "-");
+  if (dash >= 0) {
+    prerelease = slice(value, dash + 1, len(value));
+    value = slice(value, 0, dash);
+  }
+
+  let parts = split(value, ".");
+  if (len(parts) == 0 or len(parts) > 3) {
+    error("invalid version '" + text + "'");
+  }
+
+  let major = _number(parts[0], text);
+  let minor = 0;
+  let patch = 0;
+  if (len(parts) > 1) { minor = _number(parts[1], text); }
+  if (len(parts) > 2) { patch = _number(parts[2], text); }
+
+  return {
+    major: major,
+    minor: minor,
+    patch: patch,
+    prerelease: prerelease,
+    build: build
+  };
+}
+
+function _comparePrerelease(left, right) {
+  if (left == right) { return 0; }
+  if (left == "") { return 1; }
+  if (right == "") { return -1; }
+
+  let a = split(left, ".");
+  let b = split(right, ".");
+  let common = min(len(a), len(b));
+  for i in range(0, common) {
+    let x = a[i];
+    let y = b[i];
+    if (x == y) { continue; }
+    let xNumeric = _isDigits(x);
+    let yNumeric = _isDigits(y);
+    if (xNumeric and yNumeric) {
+      if (num(x) < num(y)) { return -1; }
+      return 1;
+    }
+    if (xNumeric) { return -1; }
+    if (yNumeric) { return 1; }
+    if (x < y) { return -1; }
+    return 1;
+  }
+  if (len(a) < len(b)) { return -1; }
+  if (len(a) > len(b)) { return 1; }
+  return 0;
+}
+
+function compare(left, right) {
+  let a = parse(left);
+  let b = parse(right);
+  for field in ["major", "minor", "patch"] {
+    if (a[field] < b[field]) { return -1; }
+    if (a[field] > b[field]) { return 1; }
+  }
+  return _comparePrerelease(a.prerelease, b.prerelease);
+}
+
+function format(version) {
+  let result = str(version.major) + "." + str(version.minor) + "." + str(version.patch);
+  if (version.prerelease != "") {
+    result += "-" + version.prerelease;
+  }
+  if (version.build != "") {
+    result += "+" + version.build;
+  }
+  return result;
+}
+
+function bumpMajor(version) {
+  return {major: version.major + 1, minor: 0, patch: 0, prerelease: "", build: ""};
+}
+
+function bumpMinor(version) {
+  return {major: version.major, minor: version.minor + 1, patch: 0, prerelease: "", build: ""};
+}
+
+function bumpPatch(version) {
+  return {major: version.major, minor: version.minor, patch: version.patch + 1, prerelease: "", build: ""};
+}
+
+function isStable(version) {
+  return version.prerelease == "";
+}
+
+function sortVersions(versions) {
+  return sort(versions, function(left, right) { return compare(left, right); });
+}
