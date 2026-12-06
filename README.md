@@ -45,6 +45,7 @@ goon check <file>        parse without running
 goon tokens <file>       print the token stream
 goon ast <file>          print the syntax tree
 goon wrap <file> [opts]  package a program as .exe, .iso or .zip
+goon update --check      ask GitHub for the latest version
 goon update <source>     update goon.exe and .goon assets
 goon version             print the version
 goon help                print this message
@@ -111,13 +112,14 @@ goon-setup.exe --gui                   same, explicitly
 goon-setup.exe --all --silent          install with PATH + Start Menu + Desktop
 goon-setup.exe --machine --all         install for all users (asks for UAC elevation)
 goon-setup.exe --dir C:\Goon --path    custom directory
+goon-setup.exe --no-update-check       skip the daily GitHub update check
 goon-setup.exe --uninstall --silent    uninstall
 ```
 
 The graphical installer lets you pick the folder, toggle PATH / Start Menu /
-Desktop shortcuts, and install for all users. It is ordinary GOON code: after
-installing, it is copied next to `goon.exe` as `install.goon`, so you can read,
-modify, and rerun it with:
+Desktop shortcuts, install for all users, and enable the daily update check. It
+is ordinary GOON code: after installing, it is copied next to `goon.exe` as
+`install.goon`, so you can read, modify, and rerun it with:
 
 ```text
 goon install.goon
@@ -135,6 +137,27 @@ Adding to the user `PATH` does **not** require administrator rights. The install
 notifies Windows that the environment changed, but terminals that were already
 open keep their old environment: open a new terminal after installing so the
 updated `PATH` is picked up.
+
+### Daily update check
+
+The installer also copies `update.goon` next to `goon.exe` and registers a
+Windows scheduled task named **Goon Update Check**. It runs once a day, asks the
+GitHub API for the latest release (falling back to tags, then `Cargo.toml`), and
+shows a notification when a newer version is available. The result is stored in
+`%LOCALAPPDATA%\Goon\update-state.json`.
+
+```text
+goon update --check          ask GitHub right now
+goon update.goon --quiet     the command used by the scheduled task
+goon update.goon --json      machine-readable result
+```
+
+Uninstalling GOON removes the task and the state file. Use
+`--no-update-check` (or uncheck the option in the graphical installer) to skip
+the task. Set `GOON_UPDATE_REPO=owner/repo` to point the checker at a fork. The
+GitHub repository must be public for the unauthenticated check to work; for a
+private repository, set `GOON_UPDATE_TOKEN` (or `GITHUB_TOKEN`) to a token that
+can read it.
 
 ## Language tour
 
@@ -537,6 +560,16 @@ explicit path such as `import("lib/csv.goon")` also works. Importing needs the
 | `datetime` | `dateParts`, `formatDate`, `formatTime`, `formatDateTime`, `isLeapYear`, `daysInMonth`, `formatDuration` |
 | `cli` | `parseArgs`, `usage` |
 | `colors` | `hexToRgb`, `rgbToHex`, `mix`, `lighten`, `darken`, `luminance` |
+| `url` | `encode`, `decode`, `parseQuery`, `buildQuery`, `parseUrl`, `joinUrl` |
+| `semver` | `parse`, `compare`, `format`, `bumpMajor`, `bumpMinor`, `bumpPatch`, `isStable`, `sortVersions` |
+| `text` | `normalizeSpace`, `wrap`, `indent`, `dedent`, `slugify`, `levenshtein`, `similarity`, `initials`, `center`, `truncateMiddle`, `pluralize` |
+| `table` | `render`, `renderWith`, `markdown`, `markdownWith` |
+| `ansi` | `style`, `background`, `rgb`, `bold`, `dim`, `italic`, `underline`, `inverse`, `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `gray`, `strip` |
+| `validation` | `isBlank`, `isInteger`, `isNumber`, `isHex`, `isEmail`, `isUrl`, `isIdentifier`, `minLength`, `maxLength`, `oneOf`, `missing`, `hasAll` |
+| `svg` | `document`, `escape`, `attrs`, `empty`, `container`, `rect`, `circle`, `ellipse`, `line`, `path`, `polygon`, `polyline`, `text`, `group`, `defs`, `styleSheet`, `linearGradient`, `verticalGradient`, `points` |
+| `ascii` | `bar`, `sparkline`, `progress`, `rule`, `box` |
+| `geometry` | `point`, `add`, `subtract`, `scale`, `magnitude`, `normalize`, `dot`, `distance`, `manhattan`, `midpoint`, `lerp`, `angle`, `rotate`, `rotateAround`, `radians`, `degrees`, `rect`, `center`, `containsPoint`, `intersects`, `union`, `circle`, `circleContains`, `polygonArea`, `boundingBox` |
+| `image` | `create`, `blank`, `get`, `set`, `fill`, `fillRect`, `drawRect`, `line`, `circle`, `fillCircle`, `gradient`, `toPpm`, `savePpm` |
 | `testing` | `test`, `assertEquals`, `assertTrue`, `assertFalse`, `assertNotNil`, `summary`, `exitWithSummary` |
 
 `goon lib/selftest.goon` runs the library self-test on both engines.
@@ -596,7 +629,10 @@ selfhost/
 lib/
   collections.goon  strings.goon  math.goon  maps.goon  sets.goon
   paths.goon  base64.goon  csv.goon  random.goon  datetime.goon
-  cli.goon  colors.goon  testing.goon  selftest.goon
+  cli.goon  colors.goon  url.goon  semver.goon  text.goon
+  table.goon  ansi.goon  validation.goon  svg.goon  ascii.goon
+  geometry.goon  image.goon
+  testing.goon  selftest.goon
 ```
 
 ## Design notes

@@ -148,6 +148,7 @@ goon-setup.exe --gui                   same, explicitly
 goon-setup.exe --all --silent          install with PATH + Start Menu + Desktop
 goon-setup.exe --machine --all         install for all users (asks for UAC elevation)
 goon-setup.exe --dir C:\Goon --path    custom directory
+goon-setup.exe --no-update-check       skip the daily GitHub update check
 goon-setup.exe --uninstall --silent    uninstall</code></pre>
       </figure>
       <p>
@@ -165,6 +166,30 @@ goon-setup.exe --uninstall --silent    uninstall</code></pre>
         installer notifies Windows of the change, but already-open terminals
         keep their old environment. Open a new terminal after installing.
       </div>
+
+      <h3 id="update-check">Daily update check</h3>
+      <p>
+        The installer copies <code>update.goon</code> next to
+        <code>goon.exe</code> and registers the <strong>Goon Update Check</strong>
+        scheduled task. It runs once a day, asks the GitHub API for the latest
+        release (falling back to tags, then <code>Cargo.toml</code>), and shows a
+        notification when a newer version exists. The result is written to
+        <code>%LOCALAPPDATA%\Goon\update-state.json</code>.
+      </p>
+      <figure class="code" data-label="update" data-lang="text">
+        <pre><code data-lang="text">goon update --check          ask GitHub right now
+goon update.goon --quiet     the command used by the scheduled task
+goon update.goon --json      machine-readable result</code></pre>
+      </figure>
+      <p>
+        Uninstalling GOON removes the task and the state file. Pass
+        <code>--no-update-check</code> or uncheck the option in the graphical
+        installer to skip it. Set <code>GOON_UPDATE_REPO=owner/repo</code> to
+        point the checker at a fork. The repository must be public for the
+        unauthenticated GitHub request to work; for a private repository, set
+        <code>GOON_UPDATE_TOKEN</code> (or <code>GITHUB_TOKEN</code>) to a token
+        that can read it.
+      </p>
 
       <h2 id="permissions">Permissions and rings</h2>
       <p>
@@ -293,7 +318,9 @@ examples/         hello, fizzbuzz, fibonacci, collections, closures,
 selfhost/
   goon.goon       interpreter written in GOON
 lib/              collections, strings, math, maps, sets, paths,
-                  base64, csv, random, datetime, cli, colors, testing
+                  base64, csv, random, datetime, cli, colors, url,
+                  semver, text, table, ansi, validation, svg, ascii,
+                  geometry, image, testing
 installer/        goon-setup bootstrapper and the GOON installer
 web/              this manual</code></pre>
       </figure>

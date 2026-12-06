@@ -38,6 +38,9 @@ struct Config {
     uninstall: bool,
     machine: bool,
     gui: bool,
+    no_update_check: bool,
+    schedule_update: Option<PathBuf>,
+    remove_update: bool,
 }
 
 fn run() -> Result<i32, String> {
@@ -61,6 +64,20 @@ fn run() -> Result<i32, String> {
             }
             "--machine" | "/M" => cfg.machine = true,
             "--uninstall" => cfg.uninstall = true,
+            "--no-update-check" => cfg.no_update_check = true,
+            "--update-check" => cfg.no_update_check = false,
+            "--remove-update" => cfg.remove_update = true,
+            "--schedule-update" => {
+                i += 1;
+                let value = raw_args
+                    .get(i)
+                    .ok_or("--schedule-update requires a value")?
+                    .clone();
+                cfg.schedule_update = Some(PathBuf::from(value));
+            }
+            _ if a.starts_with("--schedule-update=") => {
+                cfg.schedule_update = Some(PathBuf::from(&a[18..]))
+            }
             "--dir" | "/D" => {
                 i += 1;
                 let value = raw_args.get(i).ok_or("--dir requires a value")?.clone();
@@ -77,11 +94,28 @@ fn run() -> Result<i32, String> {
         i += 1;
     }
 
+    if cfg.remove_update {
+        remove_update_check()?;
+        remove_update_state();
+        println!("  [ok] Removed the daily update check");
+        return Ok(0);
+    }
+
+    if let Some(target) = cfg.schedule_update.clone() {
+        let target = absolute(&target);
+        schedule_update_check(&target)?;
+        println!(
+            "  [ok] Daily update check scheduled for {}",
+            target.display()
+        );
+        return Ok(0);
+    }
+
     if cfg.gui || raw_args.is_empty() {
         if cfg.uninstall {
             return Err("--gui cannot be combined with --uninstall".into());
         }
-        return launch_gui_installer();
+        return launch_gui_installer(cfg.no_update_check);
     }
 
     let mut install_dir = match dir {
@@ -178,6 +212,15 @@ fn install_goon(install_dir: &Path, cfg: Config) -> Result<i32, String> {
     let setup_dst = install_dir.join("goon-setup.exe");
     if let Ok(self_path) = env::current_exe() {
         let _ = fs::copy(&self_path, &setup_dst);
+    }
+
+    let _ = fs::write(install_dir.join("VERSION"), format!("{VERSION}\n"));
+
+    if !cfg.no_update_check {
+        match schedule_update_check(install_dir) {
+            Ok(()) => println!("  [ok] Daily GitHub update check scheduled"),
+            Err(e) => println!("  [warn] could not schedule the daily update check: {e}"),
+        }
     }
 
     println!();
@@ -302,6 +345,9 @@ fn effective_args(cfg: &Config, dir: &Path) -> Vec<String> {
     if cfg.desktop {
         args.push("--desktop".to_string());
     }
+    if cfg.no_update_check {
+        args.push("--no-update-check".to_string());
+    }
     args
 }
 
@@ -378,11 +424,12 @@ fn print_help() {
     println!("  --all            Enable path + startmenu + desktop");
     println!("  --machine        Install for all users: %ProgramFiles%\\Goon, system PATH (HKLM),");
     println!("                   common Start Menu and Public Desktop; requests UAC elevation");
+    println!("  --no-update-check  Do not schedule the daily GitHub update check");
     println!("  --silent         No prompts");
     println!("  --uninstall      Uninstall (add --machine to also remove the system PATH entry)");
 }
 
-fn launch_gui_installer() -> Result<i32, String> {
+fn launch_gui_installer(no_update_check: bool) -> Result<i32, String> {
     let temp = env::temp_dir().join(format!("goon-setup-gui-{}", std::process::id()));
     let _ = fs::remove_dir_all(&temp);
     install_payload(&temp)?;
@@ -395,10 +442,16 @@ fn launch_gui_installer() -> Result<i32, String> {
     }
 
     let setup = env::current_exe().map_err(|e| format!("cannot locate this installer: {e}"))?;
-    let status = Command::new(&goon)
+    let mut command = Command::new(&goon);
+    command
         .arg(&script)
         .current_dir(&temp)
         .env("GOON_SETUP", &setup)
+        .env("GOON_VERSION", VERSION);
+    if no_update_check {
+        command.env("GOON_NO_UPDATE_CHECK", "1");
+    }
+    let status = command
         .status()
         .map_err(|e| format!("cannot start the graphical installer: {e}"))?;
 
@@ -568,6 +621,68 @@ $s=$w.CreateShortcut((Join-Path $desktop 'Goon.lnk')); $s.TargetPath=(Join-Path 
     run_powershell(&ps)
 }
 
+fn schedule_update_check(dir: &Path) -> Result<(), String> {
+    let goon = dir.join("goon.exe");
+    let script = dir.join("update.goon");
+    if !goon.exists() {
+        return Err(format!("{} is missing", goon.display()));
+    }
+    if !script.exists() {
+        return Err(format!("{} is missing", script.display()));
+    }
+
+    // Run through PowerShell with a hidden window so the daily task does not
+    // flash a console on the user's desktop.
+    let command_line = format!(
+        "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"& '{}' '{}' --quiet\"",
+        goon.display(),
+        script.display()
+    );
+    let ps = format!(
+        r#"
+$ErrorActionPreference='Stop'
+$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument {argument}
+$trigger = New-ScheduledTaskTrigger -Daily -At 9am
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+Register-ScheduledTask -TaskName 'Goon Update Check' -Action $action -Trigger $trigger -Settings $settings -Description 'Checks GitHub for a new GOON release every day.' -Force | Out-Null
+'ok'
+"#,
+        argument = ps_quote(&command_line)
+    );
+
+    if run_powershell(&ps).is_ok() {
+        return Ok(());
+    }
+
+    // Fallback for systems without the ScheduledTasks module (Windows 7/8).
+    let task_cmd = format!(
+        "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"& '{}' '{}' --quiet\"",
+        goon.display(),
+        script.display()
+    );
+    let fallback = format!(
+        "schtasks /Create /F /TN 'Goon Update Check' /TR {} /SC DAILY /ST 09:00 | Out-Null; 'ok'",
+        ps_quote(&task_cmd)
+    );
+    run_powershell(&fallback)
+}
+
+fn remove_update_check() -> Result<(), String> {
+    let ps = r#"
+$ErrorActionPreference='SilentlyContinue'
+Unregister-ScheduledTask -TaskName 'Goon Update Check' -Confirm:$false | Out-Null
+schtasks /Delete /TN "Goon Update Check" /F 2>$null | Out-Null
+'ok'
+"#;
+    run_powershell(ps)
+}
+
+fn remove_update_state() {
+    if let Ok(local) = env::var("LOCALAPPDATA") {
+        let _ = fs::remove_file(PathBuf::from(local).join("Goon").join("update-state.json"));
+    }
+}
+
 fn remove_shortcuts() -> Result<(), String> {
     let ps = r#"
 $folders=@(
@@ -636,6 +751,11 @@ fn do_uninstall(dir: &Path, silent: bool, machine: bool) -> Result<i32, String> 
 
     let _ = remove_shortcuts();
     remove_command_shim();
+    match remove_update_check() {
+        Ok(()) => println!("  [ok] Removed the daily update check"),
+        Err(e) => println!("  [warn] could not remove the daily update check: {e}"),
+    }
+    remove_update_state();
 
     if dir.exists() {
         for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {

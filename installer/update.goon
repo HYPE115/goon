@@ -1,0 +1,439 @@
+// Daily GitHub update checker for GOON.
+//
+// Installed next to goon.exe as update.goon. The installer registers a Windows
+// scheduled task that runs:
+//
+//   goon.exe update.goon --quiet
+//
+// once a day. It compares the installed version with the latest GitHub release
+// (falling back to tags, then Cargo.toml) and shows a notification when a newer
+// version exists.
+//
+// Usage:
+//   goon update.goon --check          print the result
+//   goon update.goon --quiet          only notify when an update is available
+//   goon update.goon --json           machine-readable result
+//   goon update.goon --auto-install   download and run goon-setup.exe
+//   goon update.goon --selftest       run offline tests
+//
+// No Win32 calls and no external GOON libraries besides semver.
+
+let semver = import("semver");
+
+const REPO = "HYPE115/goon";
+
+function repoName() {
+  let override = getEnv("GOON_UPDATE_REPO");
+  if (override != nil and override != "") { return trim(override); }
+  return REPO;
+}
+
+function releasesUrl() {
+  return "https://api.github.com/repos/" + repoName() + "/releases/latest";
+}
+
+function tagsUrl() {
+  return "https://api.github.com/repos/" + repoName() + "/tags?per_page=1";
+}
+
+function cargoUrl() {
+  let branch = getEnv("GOON_UPDATE_BRANCH");
+  if (branch == nil or branch == "") { branch = "main"; }
+  return "https://raw.githubusercontent.com/" + repoName() + "/" + branch + "/Cargo.toml";
+}
+
+// ------------------------------------------------------------------- paths
+
+function joinPath(base, name) {
+  if (base == nil or base == "") { return name; }
+  if (endsWith(base, "\\") or endsWith(base, "/")) { return base + name; }
+  return base + "\\" + name;
+}
+
+function parentDir(path) {
+  if (path == nil or path == "") { return "."; }
+  let normalized = replace(path, "/", "\\");
+  let parts = split(normalized, "\\");
+  if (len(parts) <= 1) { return "."; }
+  let out = "";
+  for i in range(0, len(parts) - 1) {
+    if (i > 0) { out += "\\"; }
+    out += parts[i];
+  }
+  return out;
+}
+
+function statePath() {
+  let base = getEnv("LOCALAPPDATA");
+  if (base == nil or base == "") { base = getEnv("APPDATA"); }
+  if (base == nil or base == "") { base = cwd(); }
+  return joinPath(joinPath(base, "Goon"), "update-state.json");
+}
+
+// ------------------------------------------------------------------ versions
+
+function normalizeVersion(text) {
+  if (text == nil) { return ""; }
+  let value = trim(str(text));
+  if (startsWith(value, "v") or startsWith(value, "V")) {
+    value = slice(value, 1, len(value));
+  }
+  return value;
+}
+
+function looksLikeVersion(text) {
+  if (text == nil) { return false; }
+  let value = normalizeVersion(text);
+  if (len(value) == 0) { return false; }
+
+  let core = value;
+  let dash = indexOf(core, "-");
+  if (dash >= 0) { core = slice(core, 0, dash); }
+  let plus = indexOf(core, "+");
+  if (plus >= 0) { core = slice(core, 0, plus); }
+
+  let parts = split(core, ".");
+  if (len(parts) < 1 or len(parts) > 3) { return false; }
+  for part in parts {
+    if (len(part) == 0) { return false; }
+    for i in range(0, len(part)) {
+      if (part[i] < "0" or part[i] > "9") { return false; }
+    }
+  }
+  return true;
+}
+
+function parseVersionOutput(text) {
+  if (text == nil) { return ""; }
+  for part in split(trim(text), " ") {
+    let candidate = trim(part);
+    if (looksLikeVersion(candidate)) { return normalizeVersion(candidate); }
+  }
+  return "";
+}
+
+function isNewer(latest, current) {
+  if (not looksLikeVersion(latest) or not looksLikeVersion(current)) {
+    return false;
+  }
+  return semver.compare(normalizeVersion(latest), normalizeVersion(current)) > 0;
+}
+
+// --------------------------------------------------------------- GitHub API
+
+function commandExists(name) {
+  let result = exec("where", [name]);
+  return result.ok;
+}
+
+function psQuote(text) {
+  return "'" + replace(str(text), "'", "''") + "'";
+}
+
+function updateToken() {
+  let token = getEnv("GOON_UPDATE_TOKEN");
+  if (token == nil or token == "") { token = getEnv("GITHUB_TOKEN"); }
+  if (token == nil) { return ""; }
+  return trim(token);
+}
+
+function fetchText(url) {
+  let token = updateToken();
+
+  if (commandExists("curl")) {
+    let curlArgs = [
+      "-fsSL", "--max-time", "20",
+      "-H", "User-Agent: goon-updater",
+      "-H", "Accept: application/vnd.github+json"
+    ];
+    if (token != "") {
+      push(curlArgs, "-H");
+      push(curlArgs, "Authorization: Bearer " + token);
+    }
+    push(curlArgs, url);
+    let curl = exec("curl", curlArgs);
+    if (curl.ok and len(trim(curl.stdout)) > 0) {
+      return {ok: true, text: curl.stdout};
+    }
+  }
+
+  if (commandExists("powershell")) {
+    let headers = "@{'User-Agent'='goon-updater';'Accept'='application/vnd.github+json'";
+    if (token != "") {
+      headers += ";" + "'Authorization'=" + psQuote("Bearer " + token);
+    }
+    headers += "}";
+    let ps = "try { (Invoke-RestMethod -Uri " + psQuote(url) +
+      " -Headers " + headers +
+      " -TimeoutSec 20) | ConvertTo-Json -Depth 8 -Compress } catch { exit 1 }";
+    let fallback = exec("powershell", [
+      "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps
+    ]);
+    if (fallback.ok and len(trim(fallback.stdout)) > 0) {
+      return {ok: true, text: fallback.stdout};
+    }
+  }
+
+  return {ok: false, text: "", error: "could not reach GitHub"};
+}
+
+function parseRelease(text) {
+  let data = jsonParse(text);
+  if (type(data) != "map") {
+    return {version: "", url: "", source: "release", error: "unexpected release payload"};
+  }
+
+  let tag = "";
+  if (has(data, "tag_name")) { tag = normalizeVersion(data.tag_name); }
+  if (not looksLikeVersion(tag)) {
+    return {version: "", url: "", source: "release", error: "release has no version tag"};
+  }
+
+  let url = "";
+  if (has(data, "assets")) {
+    for asset in data.assets {
+      if (type(asset) != "map") { continue; }
+      if (not has(asset, "name") or not has(asset, "browser_download_url")) { continue; }
+      let name = lower(str(asset.name));
+      if (endsWith(name, "goon-setup.exe")) {
+        url = str(asset.browser_download_url);
+      }
+    }
+  }
+  return {version: tag, url: url, source: "release", error: ""};
+}
+
+function parseTags(text) {
+  let data = jsonParse(text);
+  if (type(data) != "list" or len(data) == 0) {
+    return {version: "", url: "", source: "tags", error: "no tags found"};
+  }
+  let first = data[0];
+  if (type(first) != "map" or not has(first, "name")) {
+    return {version: "", url: "", source: "tags", error: "unexpected tags payload"};
+  }
+  let tag = normalizeVersion(first.name);
+  if (not looksLikeVersion(tag)) {
+    return {version: "", url: "", source: "tags", error: "tag is not a version"};
+  }
+  return {version: tag, url: "", source: "tags", error: ""};
+}
+
+function parseCargoVersion(text) {
+  for line in split(replace(str(text), "\r\n", "\n"), "\n") {
+    let value = trim(line);
+    if (not startsWith(value, "version") or not contains(value, "=")) { continue; }
+    let quote = indexOf(value, "\"");
+    if (quote < 0) { continue; }
+    let rest = slice(value, quote + 1, len(value));
+    let end = indexOf(rest, "\"");
+    if (end <= 0) { continue; }
+    let candidate = slice(rest, 0, end);
+    if (looksLikeVersion(candidate)) { return normalizeVersion(candidate); }
+  }
+  return "";
+}
+
+function latestVersion() {
+  let release = fetchText(releasesUrl());
+  if (release.ok) {
+    let parsed = parseRelease(release.text);
+    if (parsed.version != "") { return parsed; }
+  }
+
+  let tags = fetchText(tagsUrl());
+  if (tags.ok) {
+    let parsed = parseTags(tags.text);
+    if (parsed.version != "") { return parsed; }
+  }
+
+  let cargo = fetchText(cargoUrl());
+  if (cargo.ok) {
+    let version = parseCargoVersion(cargo.text);
+    if (version != "") {
+      return {version: version, url: "", source: "cargo", error: ""};
+    }
+  }
+
+  return {version: "", url: "", source: "none", error: "no published version found"};
+}
+
+// -------------------------------------------------------------- local state
+
+function currentVersion() {
+  let exe = exePath();
+  if (exe != nil and exe != "" and fileExists(exe)) {
+    let result = exec(exe, ["version"]);
+    if (result.ok) {
+      let version = parseVersionOutput(result.stdout);
+      if (version != "") { return version; }
+    }
+  }
+
+  if (exe != nil and exe != "") {
+    let file = joinPath(parentDir(exe), "VERSION");
+    if (fileExists(file)) {
+      return normalizeVersion(trim(readFile(file)));
+    }
+  }
+  return "";
+}
+
+function check() {
+  let current = currentVersion();
+  let latest = latestVersion();
+  let update = false;
+  if (current != "" and latest.version != "") {
+    update = isNewer(latest.version, current);
+  }
+  return {
+    current: current,
+    latest: latest.version,
+    update: update,
+    url: latest.url,
+    source: latest.source,
+    error: latest.error
+  };
+}
+
+function saveState(result) {
+  let path = statePath();
+  mkdirAll(parentDir(path));
+  let data = {
+    checkedAt: clock(),
+    current: result.current,
+    latest: result.latest,
+    update: result.update,
+    url: result.url,
+    source: result.source,
+    error: result.error
+  };
+  writeFile(path, jsonStringify(data, true));
+}
+
+// ------------------------------------------------------------- notification
+
+function notify(title, message) {
+  if (not commandExists("powershell")) { return false; }
+  let ps = "Add-Type -AssemblyName System.Windows.Forms; " +
+    "Add-Type -AssemblyName System.Drawing; " +
+    "$n = New-Object System.Windows.Forms.NotifyIcon; " +
+    "$n.Icon = [System.Drawing.SystemIcons]::Information; " +
+    "$n.Visible = $true; " +
+    "$n.ShowBalloonTip(10000, " + psQuote(title) + ", " + psQuote(message) +
+    ", [System.Windows.Forms.ToolTipIcon]::Info); " +
+    "Start-Sleep -Seconds 8; " +
+    "$n.Dispose();";
+  let result = exec("powershell", [
+    "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", ps
+  ]);
+  return result.ok;
+}
+
+function installUpdate(result) {
+  if (result.url == "") { return false; }
+  if (not commandExists("curl")) { return false; }
+
+  let folder = getEnv("TEMP");
+  if (folder == nil or folder == "") { folder = parentDir(exePath()); }
+  let target = joinPath(folder, "goon-setup.exe");
+  let download = exec("curl", ["-fsSL", "--max-time", "120", "-o", target, result.url]);
+  if (not download.ok) { return false; }
+
+  let installDir = parentDir(exePath());
+  let status = exec(target, ["--silent", "--dir", installDir]);
+  return status.ok;
+}
+
+// --------------------------------------------------------------- self-test
+
+function runSelfTest() {
+  assert(looksLikeVersion("1.2.3"));
+  assert(looksLikeVersion("v1.2.3"));
+  assert(looksLikeVersion("1.2.3-beta.1"));
+  assert(not looksLikeVersion("nightly"));
+  assert(not looksLikeVersion("1.2.x"));
+
+  assert(normalizeVersion("v1.2.3") == "1.2.3");
+  assert(parseVersionOutput("goon 0.1.0") == "0.1.0");
+  assert(parseVersionOutput("GOON version v2.0.0") == "2.0.0");
+  assert(parseVersionOutput("no version here") == "");
+
+  assert(isNewer("0.2.0", "0.1.0"));
+  assert(isNewer("0.1.1", "0.1.0"));
+  assert(isNewer("1.0.0", "0.9.9"));
+  assert(not isNewer("0.1.0", "0.1.0"));
+  assert(not isNewer("0.9.9", "1.0.0"));
+
+  let release = parseRelease(
+    '{"tag_name":"v0.2.0","assets":[{"name":"goon-setup.exe","browser_download_url":"https://example.com/goon-setup.exe"}]}'
+  );
+  assert(release.version == "0.2.0");
+  assert(release.url == "https://example.com/goon-setup.exe");
+  assert(release.source == "release");
+
+  let tags = parseTags('[{"name":"v0.3.0"},{"name":"v0.2.0"}]');
+  assert(tags.version == "0.3.0");
+  assert(tags.source == "tags");
+
+  assert(parseCargoVersion('version = "0.4.1"') == "0.4.1");
+  assert(parseCargoVersion("name = \"goon\"\nversion = \"1.2.3\"\nedition = \"2021\"") == "1.2.3");
+  assert(parseCargoVersion("name = \"goon\"") == "");
+
+  print("GOON update self-test passed.");
+}
+
+// -------------------------------------------------------------------- main
+
+let argv = args();
+
+if (contains(argv, "--selftest")) {
+  runSelfTest();
+  exit(0);
+}
+
+let quiet = contains(argv, "--quiet") or contains(argv, "-q");
+let autoInstall = contains(argv, "--auto-install");
+let jsonMode = contains(argv, "--json");
+
+let result = check();
+saveState(result);
+
+if (jsonMode) {
+  print(jsonStringify(result, true));
+  exit(0);
+}
+
+if (not quiet) {
+  if (result.current != "") {
+    print("Installed: " + result.current);
+  } else {
+    print("Installed version: unknown");
+  }
+  if (result.error != nil and result.error != "") {
+    print("Update check failed: " + result.error);
+  } else if (result.latest == "") {
+    print("No published version found.");
+  } else if (result.update) {
+    print("Update available: " + result.latest + " (" + result.source + ")");
+  } else {
+    print("Up to date (" + result.latest + ").");
+  }
+}
+
+if (result.update) {
+  if (autoInstall) {
+    if (installUpdate(result)) {
+      if (not quiet) { print("Updated to " + result.latest + "."); }
+    } else {
+      notify("GOON update failed", "Could not install " + result.latest + ".");
+    }
+  } else if (quiet) {
+    notify(
+      "GOON " + result.latest + " is available",
+      "A newer version of GOON is ready. Run: goon update"
+    );
+  } else if (result.url != "") {
+    print("Download: " + result.url);
+  }
+}

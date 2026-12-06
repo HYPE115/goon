@@ -25,7 +25,7 @@ fn main() {
     files.push(("goon.cmd".to_string(), cmd));
 
     // .goon assets
-    for dir in ["examples", "selfhost"] {
+    for dir in ["examples", "selfhost", "lib"] {
         let p = root.join(dir);
         if p.exists() {
             let mut entries: Vec<_> = fs::read_dir(&p).unwrap().filter_map(|e| e.ok()).collect();
@@ -46,6 +46,15 @@ fn main() {
         files.push((
             "install.goon".to_string(),
             fs::read(&goon_installer).unwrap(),
+        ));
+    }
+
+    // Daily update checker, installed next to goon.exe
+    let update_checker = root.join("installer").join("update.goon");
+    if update_checker.exists() {
+        files.push((
+            "update.goon".to_string(),
+            fs::read(&update_checker).unwrap(),
         ));
     }
 
@@ -71,6 +80,8 @@ fn main() {
     println!("cargo:rerun-if-changed={}", exe.display());
     println!("cargo:rerun-if-changed={}", root.join("examples").display());
     println!("cargo:rerun-if-changed={}", root.join("selfhost").display());
+    println!("cargo:rerun-if-changed={}", root.join("lib").display());
     println!("cargo:rerun-if-changed={}", readme.display());
     println!("cargo:rerun-if-changed={}", goon_installer.display());
+    println!("cargo:rerun-if-changed={}", update_checker.display());
 }

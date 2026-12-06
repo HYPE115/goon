@@ -872,7 +872,7 @@ fn is_incomplete(source: &str) -> bool {
 fn update_cmd(args: &[String]) -> i32 {
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
         println!(
-            "GOON updater\n\nUsage:\n  goon update <source>            update from a local dir, goon.exe, or goon-setup.exe\n  goon update --url <url>         download goon-setup.exe from URL (uses curl)\n\nThe updater replaces goon.exe and copies examples/ and selfhost/ into the current install directory."
+            "GOON updater\n\nUsage:\n  goon update --check             ask GitHub for the latest version\n  goon update <source>            update from a local dir, goon.exe, or goon-setup.exe\n  goon update --url <url>         download goon-setup.exe from URL (uses curl)\n\nThe updater replaces goon.exe and copies examples/, selfhost/, lib/ and update.goon into the current install directory."
         );
         return 0;
     }
@@ -888,6 +888,27 @@ fn update_cmd(args: &[String]) -> i32 {
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .to_path_buf();
+
+    if args[0] == "--check" {
+        let script = match find_update_script(&install_dir) {
+            Some(path) => path,
+            None => {
+                eprintln!("goon: update.goon not found in {}", install_dir.display());
+                return 1;
+            }
+        };
+        return match process::Command::new(&current_exe)
+            .arg(&script)
+            .arg("--check")
+            .status()
+        {
+            Ok(status) => status.code().unwrap_or(1),
+            Err(e) => {
+                eprintln!("goon: cannot run the update check: {e}");
+                1
+            }
+        };
+    }
 
     let mut source: Option<String> = None;
     let mut url: Option<String> = None;
@@ -1003,13 +1024,17 @@ fn update_cmd(args: &[String]) -> i32 {
             });
         }
         let _ = fs::remove_file(&old);
+        let _ = fs::write(
+            install_dir.join("VERSION"),
+            format!("{}\n", env!("CARGO_PKG_VERSION")),
+        );
         println!("Updated goon.exe");
     } else {
         eprintln!("goon: no goon.exe found in {}", source_path.display());
         return 1;
     }
 
-    for sub in ["examples", "selfhost"] {
+    for sub in ["examples", "selfhost", "lib"] {
         let src = src_dir.join(sub);
         if src.is_dir() {
             let dst = install_dir.join(sub);
@@ -1027,8 +1052,38 @@ fn update_cmd(args: &[String]) -> i32 {
             println!("Updated {sub}/");
         }
     }
+
+    for candidate in [
+        src_dir.join("update.goon"),
+        src_dir.join("installer").join("update.goon"),
+    ] {
+        if candidate.exists() {
+            let _ = fs::copy(&candidate, install_dir.join("update.goon"));
+            break;
+        }
+    }
+
     println!("Update complete.");
     0
+}
+
+/// Locate `update.goon` both in an installed layout and in a source checkout
+/// where the binary lives under `target/release`.
+fn find_update_script(install_dir: &Path) -> Option<PathBuf> {
+    let mut dir = Some(install_dir);
+    for _ in 0..5 {
+        let current = dir?;
+        for candidate in [
+            current.join("update.goon"),
+            current.join("installer").join("update.goon"),
+        ] {
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+        dir = current.parent();
+    }
+    None
 }
 
 fn print_help() {
@@ -1043,6 +1098,7 @@ fn print_help() {
          \x20 goon tokens <file>       print the token stream\n\
          \x20 goon ast <file>          print the syntax tree\n\
          \x20 goon wrap <file> [opts]  package a program as .exe, .iso or .zip\n\
+         \x20 goon update --check      ask GitHub for the latest version\n\
          \x20 goon update <source>     update goon.exe and .goon assets\n\
          \x20 goon version             print the version\n\
          \x20 goon help                print this message\n\

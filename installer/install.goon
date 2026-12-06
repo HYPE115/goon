@@ -3,9 +3,10 @@
 // Run it with:
 //   goon installer\install.goon
 //
-// It copies goon.exe, examples, selfhost, and README.md into a target folder,
-// can add GOON to PATH, and can create Start Menu / Desktop shortcuts.
-// The "all users" mode re-launches itself elevated through UAC.
+// It copies goon.exe, examples, selfhost, the standard library, and README.md
+// into a target folder, can add GOON to PATH, create Start Menu / Desktop
+// shortcuts, and register a daily GitHub update check. The "all users" mode
+// re-launches itself elevated through UAC.
 
 // ---------------------------------------------------------------- utilities
 
@@ -169,7 +170,40 @@ function copyGoonFolder(sourceDir, targetDir) {
   return copied;
 }
 
-function installCore(dir, addPath, startMenu, desktop, machine, report, setupOverride) {
+function writeVersionFile(dir) {
+  let version = getEnv("GOON_VERSION");
+  if (version == nil or version == "") {
+    let probe = exec(joinPath(dir, "goon.exe"), ["version"]);
+    if (probe.ok) {
+      for part in split(trim(probe.stdout), " ") {
+        if (contains(part, ".")) {
+          version = part;
+          break;
+        }
+      }
+    }
+  }
+  if (version != nil and version != "") {
+    writeFile(joinPath(dir, "VERSION"), trim(version) + "\r\n");
+  }
+}
+
+function scheduleUpdateCheck(dir, setupOverride) {
+  let setup = setupOverride;
+  if (setup == nil or setup == "" or not fileExists(setup)) {
+    setup = getEnv("GOON_SETUP");
+  }
+  if (setup == nil or setup == "" or not fileExists(setup)) {
+    setup = joinPath(scriptRoot(), "goon-setup.exe");
+  }
+  if (setup == nil or setup == "" or not fileExists(setup)) {
+    return false;
+  }
+  let result = exec(setup, ["--schedule-update", dir]);
+  return result.ok;
+}
+
+function installCore(dir, addPath, startMenu, desktop, machine, checkUpdates, report, setupOverride) {
   report("Preparing " + dir, 5);
   mkdirAll(dir);
 
@@ -213,6 +247,16 @@ function installCore(dir, addPath, startMenu, desktop, machine, report, setupOve
     }
   }
 
+  let updateSource = joinPath(root, "update.goon");
+  if (not fileExists(updateSource)) {
+    updateSource = joinPath(joinPath(root, "installer"), "update.goon");
+  }
+  if (fileExists(updateSource)) {
+    copyFile(updateSource, joinPath(dir, "update.goon"));
+  }
+
+  writeVersionFile(dir);
+
   if (addPath) {
     if (machine) {
       report("Adding GOON to the system PATH", 60);
@@ -236,10 +280,22 @@ function installCore(dir, addPath, startMenu, desktop, machine, report, setupOve
     createShortcuts(dir, machine, startMenu, desktop);
   }
 
+  if (checkUpdates) {
+    report("Scheduling the daily update check", 90);
+    let scheduled = try(function() {
+      return scheduleUpdateCheck(dir, setupOverride);
+    });
+    if (scheduled.ok and scheduled.value) {
+      report("Daily GitHub update check enabled.", 92);
+    } else {
+      report("Could not schedule the daily update check.", 92);
+    }
+  }
+
   report("Done: " + str(examples) + " examples, " + str(selfhost) + " selfhost and " + str(library) + " library files installed.", 100);
 }
 
-function relaunchElevated(dir, addPath, startMenu, desktop, setupOverride) {
+function relaunchElevated(dir, addPath, startMenu, desktop, checkUpdates, setupOverride) {
   let script = absolutePath(normalizePath(scriptPath()));
   let setup = setupOverride;
   if (setup == nil or setup == "" or not fileExists(setup)) {
@@ -252,7 +308,7 @@ function relaunchElevated(dir, addPath, startMenu, desktop, setupOverride) {
   if (setup != nil and setup != "" and fileExists(setup)) {
     setupArg = "\"" + setup + "\"";
   }
-  let argLine = "\"" + script + "\" --elevated \"" + dir + "\" " + flag(addPath) + " " + flag(startMenu) + " " + flag(desktop) + " " + setupArg;
+  let argLine = "\"" + script + "\" --elevated \"" + dir + "\" " + flag(addPath) + " " + flag(startMenu) + " " + flag(desktop) + " " + flag(checkUpdates) + " " + setupArg;
   let ps = "$ErrorActionPreference='Stop'; Start-Process -Verb RunAs -Wait -FilePath " + psQuote(exePath()) + " -ArgumentList " + psQuote(argLine);
   return runPowerShell(ps);
 }
@@ -268,7 +324,7 @@ function appendLog(log, message) {
   }
 }
 
-function performInstall(app, dirInput, pathBox, startBox, desktopBox, machineBox, progress, log, installButton, setupOverride) {
+function performInstall(app, dirInput, pathBox, startBox, desktopBox, machineBox, updateBox, progress, log, installButton, setupOverride) {
   let dir = trim(uiGetText(dirInput));
   if (dir == "") {
     uiError("GOON Setup", "Choose an install folder first.");
@@ -279,13 +335,14 @@ function performInstall(app, dirInput, pathBox, startBox, desktopBox, machineBox
   let addStart = uiChecked(startBox);
   let addDesktop = uiChecked(desktopBox);
   let machine = uiChecked(machineBox);
+  let checkUpdates = uiChecked(updateBox);
 
   appendLog(log, "Using folder: " + dir);
 
   if (machine and not isAdmin()) {
     appendLog(log, "Requesting administrator rights...");
     let launched = try(function() {
-      return relaunchElevated(dir, addPath, addStart, addDesktop, setupOverride);
+      return relaunchElevated(dir, addPath, addStart, addDesktop, checkUpdates, setupOverride);
     });
     if (not launched.ok or not launched.value.ok) {
       let problem = "Could not start the administrator window.";
@@ -302,7 +359,7 @@ function performInstall(app, dirInput, pathBox, startBox, desktopBox, machineBox
 
   uiSetEnabled(installButton, false);
   let outcome = try(function() {
-    installCore(dir, addPath, addStart, addDesktop, machine, function(message, percent) {
+    installCore(dir, addPath, addStart, addDesktop, machine, checkUpdates, function(message, percent) {
       appendLog(log, message);
       uiSetProgress(progress, percent);
     }, setupOverride);
@@ -327,10 +384,10 @@ function performInstall(app, dirInput, pathBox, startBox, desktopBox, machineBox
 }
 
 function runGui(argv) {
-  let elevated = len(argv) >= 5 and argv[0] == "--elevated";
+  let elevated = len(argv) >= 6 and argv[0] == "--elevated";
   let setupOverride = nil;
-  if (elevated and len(argv) >= 6 and argv[5] != "") {
-    setupOverride = argv[5];
+  if (elevated and len(argv) >= 7 and argv[6] != "") {
+    setupOverride = argv[6];
   }
 
   let app = uiWindowStyled("GOON Setup", 660, 560, {
@@ -355,7 +412,7 @@ function runGui(argv) {
   let subtitle = uiLabel(app, "A self-contained scripting engine for Windows.", 24, 52, 500, 20);
   uiStyle(subtitle, {foreground: "#9CA3AF"});
 
-  let card = uiPanel(app, "", 16, 84, 628, 184);
+  let card = uiPanel(app, "", 16, 84, 628, 200);
   uiStyle(card, {background: "#14171E", border: "#262B35", radius: 12});
 
   let folderLabel = uiLabel(app, "Install folder", 34, 100, 200, 20);
@@ -371,17 +428,19 @@ function runGui(argv) {
   let startBox = uiCheckbox(app, "Create Start Menu shortcuts", true, 34, 198, 290, 24);
   let desktopBox = uiCheckbox(app, "Create Desktop shortcut", true, 34, 228, 260, 24);
   let machineBox = uiCheckbox(app, "Install for all users (admin)", false, 338, 168, 290, 24);
-  let adminHint = uiLabel(app, "All-users mode updates the system PATH and asks for administrator rights.", 338, 198, 282, 46);
+  let adminHint = uiLabel(app, "All-users mode asks for administrator rights.", 338, 198, 282, 30);
   uiStyle(adminHint, {foreground: "#9CA3AF"});
+  let updateDefault = getEnv("GOON_NO_UPDATE_CHECK") != "1";
+  let updateBox = uiCheckbox(app, "Check GitHub for updates daily", updateDefault, 338, 232, 290, 24);
 
-  let progress = uiProgress(app, 34, 276, 582, 12);
+  let progress = uiProgress(app, 34, 292, 582, 12);
   uiStyle(progress, {accent: "#5B8CFF", background: "#0B0D10", radius: 6});
 
-  let log = uiText(app, "", 24, 312, 612, 150);
+  let log = uiText(app, "", 24, 326, 612, 144);
   uiStyle(log, {background: "#0B0D10", foreground: "#D1D5DB"});
 
-  let installButton = uiButton(app, "Install", 410, 480, 120, 34);
-  let closeButton = uiButton(app, "Close", 540, 480, 96, 34);
+  let installButton = uiButton(app, "Install", 410, 484, 120, 34);
+  let closeButton = uiButton(app, "Close", 540, 484, 96, 34);
   uiStyle(closeButton, {variant: "ghost"});
 
   if (elevated) {
@@ -389,6 +448,7 @@ function runGui(argv) {
     uiSetChecked(pathBox, argv[2] == "1");
     uiSetChecked(startBox, argv[3] == "1");
     uiSetChecked(desktopBox, argv[4] == "1");
+    uiSetChecked(updateBox, argv[5] == "1");
     uiSetChecked(machineBox, true);
     uiSetEnabled(machineBox, false);
     uiSetText(pathBox, "Add GOON to the system PATH");
@@ -424,7 +484,7 @@ function runGui(argv) {
     }
 
     if (ev.control == installButton) {
-      performInstall(app, dirInput, pathBox, startBox, desktopBox, machineBox, progress, log, installButton, setupOverride);
+      performInstall(app, dirInput, pathBox, startBox, desktopBox, machineBox, updateBox, progress, log, installButton, setupOverride);
       return true;
     }
 
@@ -445,8 +505,9 @@ function runHeadless(argv) {
   let addPath = contains(argv, "path");
   let startMenu = contains(argv, "start");
   let desktop = contains(argv, "desktop");
+  let checkUpdates = contains(argv, "--update-check") or contains(argv, "update-check");
   let outcome = try(function() {
-    installCore(target, addPath, startMenu, desktop, false, function(message, percent) {
+    installCore(target, addPath, startMenu, desktop, false, checkUpdates, function(message, percent) {
       print("[" + str(percent) + "%] " + message);
     }, nil);
     return true;

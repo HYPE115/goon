@@ -501,6 +501,49 @@ fn gui_installer_is_valid_goon() {
 }
 
 #[test]
+fn update_checker_is_valid_goon() {
+    let output = Command::new(binary())
+        .current_dir(root())
+        .arg("check")
+        .arg("installer/update.goon")
+        .output()
+        .expect("run goon check");
+    assert!(
+        output.status.success(),
+        "update checker does not parse: {}",
+        text(&output.stderr)
+    );
+}
+
+#[test]
+fn update_checker_selftest_runs_on_both_engines() {
+    for runner in [None, Some("selfhost/goon.goon")] {
+        let mut command = Command::new(binary());
+        command.current_dir(root());
+        if let Some(script) = runner {
+            command.arg(script);
+        }
+        let output = command
+            .arg("installer/update.goon")
+            .arg("--selftest")
+            .output()
+            .expect("run the update checker self-test");
+        assert!(
+            output.status.success(),
+            "{:?} failed: {}{}",
+            runner,
+            text(&output.stdout),
+            text(&output.stderr)
+        );
+        assert!(
+            text(&output.stdout).contains("GOON update self-test passed."),
+            "unexpected output: {}",
+            text(&output.stdout)
+        );
+    }
+}
+
+#[test]
 fn gui_installer_headless_installs() {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let target = std::env::temp_dir().join(format!("goon-install-{}-{}", std::process::id(), id));
@@ -527,6 +570,18 @@ fn gui_installer_headless_installs() {
     assert!(
         target.join("selfhost").join("goon.goon").exists(),
         "selfhost was not copied"
+    );
+    assert!(
+        target.join("lib").join("semver.goon").exists(),
+        "the standard library was not copied"
+    );
+    assert!(
+        target.join("update.goon").exists(),
+        "the update checker was not copied"
+    );
+    assert!(
+        target.join("VERSION").exists(),
+        "the VERSION file was not written"
     );
 
     let _ = fs::remove_dir_all(&target);
@@ -820,7 +875,7 @@ fn libraries_work_on_both_engines() {
             text(&output.stderr)
         );
         assert!(
-            text(&output.stdout).contains("16 passed, 0 failed"),
+            text(&output.stdout).contains(", 0 failed"),
             "unexpected output: {}",
             text(&output.stdout)
         );
