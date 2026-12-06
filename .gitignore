@@ -1,6 +1,0 @@
-/target/
-installer/target/
-*.log
-.DS_Store
-goon-setup.exe
-goon.cmd
