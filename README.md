@@ -112,14 +112,15 @@ goon-setup.exe --gui                   same, explicitly
 goon-setup.exe --all --silent          install with PATH + Start Menu + Desktop
 goon-setup.exe --machine --all         install for all users (asks for UAC elevation)
 goon-setup.exe --dir C:\Goon --path    custom directory
+goon-setup.exe --no-associate          leave .goon files unassociated
 goon-setup.exe --no-update-check       skip the daily GitHub update check
 goon-setup.exe --uninstall --silent    uninstall
 ```
 
 The graphical installer lets you pick the folder, toggle PATH / Start Menu /
-Desktop shortcuts, install for all users, and enable the daily update check. It
-is ordinary GOON code: after installing, it is copied next to `goon.exe` as
-`install.goon`, so you can read, modify, and rerun it with:
+Desktop shortcuts, associate `.goon` files, install for all users, and enable the
+daily update check. It is ordinary GOON code: after installing, it is copied next
+to `goon.exe` as `install.goon`, so you can read, modify, and rerun it with:
 
 ```text
 goon install.goon
@@ -137,6 +138,20 @@ Adding to the user `PATH` does **not** require administrator rights. The install
 notifies Windows that the environment changed, but terminals that were already
 open keep their old environment: open a new terminal after installing so the
 updated `PATH` is picked up.
+
+### File association
+
+GOON registers itself as a handler for `.goon` files, so they appear in the
+**Open with** menu and open in `goon.exe` when double-clicked. The installer adds
+a `Goon.Script` ProgID (icon, shell command), an `Applications\goon.exe` entry
+with `.goon` in its `SupportedTypes`, and an `OpenWithProgids` entry on the
+extension. Everything is per-user (`HKCU`) by default and system-wide (`HKLM`)
+with `--machine`, which is why the all-users mode needs elevation.
+
+Use `--no-associate`, or uncheck **Associate .goon files with GOON** in the
+graphical installer, to skip it. Uninstalling removes the registration only when
+its shell command still points at the install being removed, so another GOON
+copy is left alone.
 
 ### Daily update check
 

@@ -148,6 +148,7 @@ goon-setup.exe --gui                   same, explicitly
 goon-setup.exe --all --silent          install with PATH + Start Menu + Desktop
 goon-setup.exe --machine --all         install for all users (asks for UAC elevation)
 goon-setup.exe --dir C:\Goon --path    custom directory
+goon-setup.exe --no-associate          leave .goon files unassociated
 goon-setup.exe --no-update-check       skip the daily GitHub update check
 goon-setup.exe --uninstall --silent    uninstall</code></pre>
       </figure>
@@ -166,6 +167,25 @@ goon-setup.exe --uninstall --silent    uninstall</code></pre>
         installer notifies Windows of the change, but already-open terminals
         keep their old environment. Open a new terminal after installing.
       </div>
+
+      <h3 id="file-association">Open .goon files with GOON</h3>
+      <p>
+        The installer registers GOON as a handler for <code>.goon</code> files, so
+        they appear in the <strong>Open with</strong> menu and open in
+        <code>goon.exe</code> when double-clicked. It adds a
+        <code>Goon.Script</code> ProgID (icon and shell command), an
+        <code>Applications\goon.exe</code> entry whose
+        <code>SupportedTypes</code> lists <code>.goon</code>, and an
+        <code>OpenWithProgids</code> entry on the extension.
+      </p>
+      <p>
+        Registration is per-user (<code>HKCU</code>) by default, or system-wide
+        (<code>HKLM</code>) with <code>--machine</code>. Pass
+        <code>--no-associate</code> or uncheck <strong>Associate .goon files with
+        GOON</strong> in the graphical installer to skip it. Uninstalling removes
+        the keys only when the shell command still points at the install being
+        removed, so another GOON copy is left alone.
+      </p>
 
       <h3 id="update-check">Daily update check</h3>
       <p>

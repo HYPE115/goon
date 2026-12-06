@@ -12,7 +12,13 @@ const BROADCAST_ENV: &str = r#"
 $sig='[DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);';
 Add-Type -MemberDefinition $sig -Name Win32Env -Namespace GoonSetup | Out-Null;
 $res=[UIntPtr]::Zero;
-[GoonSetup.Win32Env]::SendMessageTimeout([IntPtr]0xffff,0x1A,[UIntPtr]::Zero,'Environment',2,5000,[ref]$res) | Out-Null;
+#[GoonSetup.Win32Env]::SendMessageTimeout([IntPtr]0xffff,0x1A,[UIntPtr]::Zero,'Environment',2,5000,[ref]$res) | Out-Null;
+"#;
+
+/// Tells Explorer that file associations changed.
+const SHELL_NOTIFY: &str = r#"
+Add-Type -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);' -Name ShellNotify -Namespace GoonSetup | Out-Null;
+[GoonSetup.ShellNotify]::SHChangeNotify(0x08000000,0,[IntPtr]::Zero,[IntPtr]::Zero);
 "#;
 
 fn main() {
@@ -29,7 +35,6 @@ fn main() {
     }
 }
 
-#[derive(Default)]
 struct Config {
     add_path: bool,
     start_menu: bool,
@@ -38,9 +43,32 @@ struct Config {
     uninstall: bool,
     machine: bool,
     gui: bool,
+    associate: bool,
     no_update_check: bool,
     schedule_update: Option<PathBuf>,
     remove_update: bool,
+    associate_dir: Option<PathBuf>,
+    unassociate_dir: Option<PathBuf>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            add_path: false,
+            start_menu: false,
+            desktop: false,
+            silent: false,
+            uninstall: false,
+            machine: false,
+            gui: false,
+            associate: true,
+            no_update_check: false,
+            schedule_update: None,
+            remove_update: false,
+            associate_dir: None,
+            unassociate_dir: None,
+        }
+    }
 }
 
 fn run() -> Result<i32, String> {
@@ -64,9 +92,33 @@ fn run() -> Result<i32, String> {
             }
             "--machine" | "/M" => cfg.machine = true,
             "--uninstall" => cfg.uninstall = true,
+            "--associate" => cfg.associate = true,
+            "--no-associate" => cfg.associate = false,
             "--no-update-check" => cfg.no_update_check = true,
             "--update-check" => cfg.no_update_check = false,
             "--remove-update" => cfg.remove_update = true,
+            "--associate-dir" => {
+                i += 1;
+                let value = raw_args
+                    .get(i)
+                    .ok_or("--associate-dir requires a value")?
+                    .clone();
+                cfg.associate_dir = Some(PathBuf::from(value));
+            }
+            _ if a.starts_with("--associate-dir=") => {
+                cfg.associate_dir = Some(PathBuf::from(&a[16..]))
+            }
+            "--unassociate-dir" => {
+                i += 1;
+                let value = raw_args
+                    .get(i)
+                    .ok_or("--unassociate-dir requires a value")?
+                    .clone();
+                cfg.unassociate_dir = Some(PathBuf::from(value));
+            }
+            _ if a.starts_with("--unassociate-dir=") => {
+                cfg.unassociate_dir = Some(PathBuf::from(&a[18..]))
+            }
             "--schedule-update" => {
                 i += 1;
                 let value = raw_args
@@ -111,11 +163,25 @@ fn run() -> Result<i32, String> {
         return Ok(0);
     }
 
+    if let Some(target) = cfg.associate_dir.clone() {
+        let target = absolute(&target);
+        apply_file_association(&target, cfg.machine)?;
+        println!("  [ok] Associated .goon files with {}", target.display());
+        return Ok(0);
+    }
+
+    if let Some(target) = cfg.unassociate_dir.clone() {
+        let target = absolute(&target);
+        remove_file_association(&target, cfg.machine)?;
+        println!("  [ok] Removed the .goon association");
+        return Ok(0);
+    }
+
     if cfg.gui || raw_args.is_empty() {
         if cfg.uninstall {
             return Err("--gui cannot be combined with --uninstall".into());
         }
-        return launch_gui_installer(cfg.no_update_check);
+        return launch_gui_installer(cfg.no_update_check, cfg.associate);
     }
 
     let mut install_dir = match dir {
@@ -180,6 +246,7 @@ fn run() -> Result<i32, String> {
         cfg.add_path = ask(&format!("  Add GOON to {scope} PATH? [Y/n]: "), true);
         cfg.start_menu = ask("  Create Start Menu shortcuts? [Y/n]: ", true);
         cfg.desktop = ask("  Create Desktop shortcut? [Y/n]: ", true);
+        cfg.associate = ask("  Open .goon files with GOON (Open with)? [Y/n]: ", true);
         println!();
     }
 
@@ -206,6 +273,12 @@ fn install_goon(install_dir: &Path, cfg: Config) -> Result<i32, String> {
     if cfg.desktop {
         create_desktop_shortcut(install_dir, cfg.machine)?;
         println!("  [ok] Created Desktop shortcut");
+    }
+    if cfg.associate {
+        match apply_file_association(install_dir, cfg.machine) {
+            Ok(()) => println!("  [ok] .goon files open with GOON (Open with)"),
+            Err(e) => println!("  [warn] could not register the .goon association: {e}"),
+        }
     }
 
     // Keep the installer next to the app so it can uninstall itself later.
@@ -348,6 +421,9 @@ fn effective_args(cfg: &Config, dir: &Path) -> Vec<String> {
     if cfg.no_update_check {
         args.push("--no-update-check".to_string());
     }
+    if !cfg.associate {
+        args.push("--no-associate".to_string());
+    }
     args
 }
 
@@ -422,6 +498,8 @@ fn print_help() {
     println!("  --startmenu      Create Start Menu shortcuts");
     println!("  --desktop        Create Desktop shortcut");
     println!("  --all            Enable path + startmenu + desktop");
+    println!("  --associate      Open .goon files with GOON (default)");
+    println!("  --no-associate   Leave the .goon association alone");
     println!("  --machine        Install for all users: %ProgramFiles%\\Goon, system PATH (HKLM),");
     println!("                   common Start Menu and Public Desktop; requests UAC elevation");
     println!("  --no-update-check  Do not schedule the daily GitHub update check");
@@ -429,7 +507,7 @@ fn print_help() {
     println!("  --uninstall      Uninstall (add --machine to also remove the system PATH entry)");
 }
 
-fn launch_gui_installer(no_update_check: bool) -> Result<i32, String> {
+fn launch_gui_installer(no_update_check: bool, associate: bool) -> Result<i32, String> {
     let temp = env::temp_dir().join(format!("goon-setup-gui-{}", std::process::id()));
     let _ = fs::remove_dir_all(&temp);
     install_payload(&temp)?;
@@ -450,6 +528,9 @@ fn launch_gui_installer(no_update_check: bool) -> Result<i32, String> {
         .env("GOON_VERSION", VERSION);
     if no_update_check {
         command.env("GOON_NO_UPDATE_CHECK", "1");
+    }
+    if !associate {
+        command.env("GOON_NO_ASSOCIATE", "1");
     }
     let status = command
         .status()
@@ -621,6 +702,111 @@ $s=$w.CreateShortcut((Join-Path $desktop 'Goon.lnk')); $s.TargetPath=(Join-Path 
     run_powershell(&ps)
 }
 
+fn association_install_script(dir: &Path, machine: bool) -> String {
+    let key = if machine {
+        r"HKLM:\Software\Classes"
+    } else {
+        r"HKCU:\Software\Classes"
+    };
+    let exe = dir.join("goon.exe").to_string_lossy().to_string();
+    format!(
+        r#"
+$ErrorActionPreference='Stop'
+$key={key}
+$exe={exe}
+$progid='Goon.Script'
+$cmd='"' + $exe + '" "%1"'
+New-Item -Force -Path "$key\.goon\OpenWithProgids" | Out-Null
+Set-Item -Path "$key\.goon" -Value $progid
+New-ItemProperty -Force -Path "$key\.goon\OpenWithProgids" -Name $progid -Value ([byte[]]@()) -PropertyType None | Out-Null
+New-Item -Force -Path "$key\$progid" | Out-Null
+New-ItemProperty -Force -Path "$key\$progid" -Name 'FriendlyTypeName' -Value 'GOON Script' | Out-Null
+New-Item -Force -Path "$key\$progid\DefaultIcon" | Out-Null
+Set-Item -Path "$key\$progid\DefaultIcon" -Value ($exe + ',0')
+New-Item -Force -Path "$key\$progid\shell\open\command" | Out-Null
+Set-Item -Path "$key\$progid\shell\open\command" -Value $cmd
+New-Item -Force -Path "$key\Applications\goon.exe\SupportedTypes\.goon" | Out-Null
+Set-ItemProperty -Path "$key\Applications\goon.exe\SupportedTypes\.goon" -Name '(default)' -Value ''
+New-ItemProperty -Force -Path "$key\Applications\goon.exe" -Name 'FriendlyAppName' -Value 'GOON' | Out-Null
+New-Item -Force -Path "$key\Applications\goon.exe\shell\open\command" | Out-Null
+Set-Item -Path "$key\Applications\goon.exe\shell\open\command" -Value $cmd
+{notify}
+'ok'
+"#,
+        key = ps_quote(key),
+        exe = ps_quote(&exe),
+        notify = SHELL_NOTIFY
+    )
+}
+
+fn association_remove_script(dir: &Path, machine: bool) -> String {
+    let (hive, base) = if machine {
+        ("LocalMachine", r"Software\Classes")
+    } else {
+        ("CurrentUser", r"Software\Classes")
+    };
+    let key = if machine {
+        r"HKLM:\Software\Classes"
+    } else {
+        r"HKCU:\Software\Classes"
+    };
+    let exe = dir.join("goon.exe").to_string_lossy().to_string();
+    format!(
+        r#"
+$ErrorActionPreference='SilentlyContinue'
+$key={key}
+$hive=[Microsoft.Win32.Registry]::{hive}
+$base={base}
+$exe={exe}
+$progid='Goon.Script'
+$cmd='"' + $exe + '" "%1"'
+$ours=(Get-ItemProperty -Path "$key\$progid\shell\open\command" -Name '(default)').'(default)'
+if($ours -and ($ours.Trim() -ieq $cmd)){{
+  Remove-Item -Recurse -Force "$key\$progid"
+  Remove-ItemProperty -Path "$key\.goon\OpenWithProgids" -Name $progid
+  $ext=(Get-ItemProperty -Path "$key\.goon" -Name '(default)').'(default)'
+  if($ext -ieq $progid){{
+    $sk=$hive.OpenSubKey("$base\.goon",$true)
+    if($sk){{ $sk.DeleteValue('',$false); $sk.Close() }}
+  }}
+  $owp=$hive.OpenSubKey("$base\.goon\OpenWithProgids",$true)
+  if($owp){{
+    if($owp.ValueCount -eq 0 -and $owp.SubKeyCount -eq 0){{
+      $owp.Close()
+      Remove-Item -Recurse -Force "$key\.goon\OpenWithProgids"
+    }} else {{ $owp.Close() }}
+  }}
+  $extkey=$hive.OpenSubKey("$base\.goon",$true)
+  if($extkey){{
+    if($extkey.ValueCount -eq 0 -and $extkey.SubKeyCount -eq 0){{
+      $extkey.Close()
+      Remove-Item -Recurse -Force "$key\.goon"
+    }} else {{ $extkey.Close() }}
+  }}
+}}
+$app=(Get-ItemProperty -Path "$key\Applications\goon.exe\shell\open\command" -Name '(default)').'(default)'
+if($app -and ($app.Trim() -ieq $cmd)){{
+  Remove-Item -Recurse -Force "$key\Applications\goon.exe"
+}}
+{notify}
+'ok'
+"#,
+        key = ps_quote(key),
+        hive = hive,
+        base = ps_quote(base),
+        exe = ps_quote(&exe),
+        notify = SHELL_NOTIFY
+    )
+}
+
+fn apply_file_association(dir: &Path, machine: bool) -> Result<(), String> {
+    run_powershell(&association_install_script(dir, machine))
+}
+
+fn remove_file_association(dir: &Path, machine: bool) -> Result<(), String> {
+    run_powershell(&association_remove_script(dir, machine))
+}
+
 fn schedule_update_check(dir: &Path) -> Result<(), String> {
     let goon = dir.join("goon.exe");
     let script = dir.join("update.goon");
@@ -751,6 +937,16 @@ fn do_uninstall(dir: &Path, silent: bool, machine: bool) -> Result<i32, String> 
 
     let _ = remove_shortcuts();
     remove_command_shim();
+    match remove_file_association(dir, false) {
+        Ok(()) => println!("  [ok] Removed the .goon association (user)"),
+        Err(e) => println!("  [warn] could not remove the .goon association: {e}"),
+    }
+    if is_elevated() || machine {
+        match remove_file_association(dir, true) {
+            Ok(()) => println!("  [ok] Removed the .goon association (all users)"),
+            Err(e) => println!("  [warn] could not remove the all-users .goon association: {e}"),
+        }
+    }
     match remove_update_check() {
         Ok(()) => println!("  [ok] Removed the daily update check"),
         Err(e) => println!("  [warn] could not remove the daily update check: {e}"),
@@ -804,4 +1000,38 @@ fn schedule_self_delete(dir: &Path) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn association_script_registers_the_progid() {
+        let script = association_install_script(Path::new(r"C:\Program Files\Goon"), true);
+        assert!(script.contains(r"HKLM:\Software\Classes"));
+        assert!(script.contains(r"$exe='C:\Program Files\Goon\goon.exe'"));
+        assert!(script.contains(r"$progid='Goon.Script'"));
+        assert!(script.contains(r"OpenWithProgids"));
+        assert!(script.contains(r"Applications\goon.exe\SupportedTypes\.goon"));
+        assert!(script.contains("$cmd='\"' + $exe + '\" \"%1\"'"));
+        assert!(script.contains("SHChangeNotify"));
+    }
+
+    #[test]
+    fn association_script_uses_the_user_hive_by_default() {
+        let script = association_install_script(Path::new(r"C:\Goon"), false);
+        assert!(script.contains(r"HKCU:\Software\Classes"));
+        assert!(!script.contains("HKLM"));
+    }
+
+    #[test]
+    fn association_removal_only_touches_our_command() {
+        let script = association_remove_script(Path::new(r"C:\Goon"), false);
+        assert!(script.contains(r"$exe='C:\Goon\goon.exe'"));
+        assert!(script.contains("-ieq $cmd"));
+        assert!(script.contains(r"$ext -ieq $progid"));
+        assert!(script.contains("DeleteValue"));
+        assert!(script.contains("Get-ItemProperty"));
+    }
 }
