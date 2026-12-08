@@ -388,7 +388,7 @@ impl Parser {
 
         if let Some(op) = op {
             let token = self.advance();
-            if !matches!(&target, Expr::Ident(..) | Expr::Index { .. }) {
+            if !matches!(&target, Expr::Ident { .. } | Expr::Index { .. }) {
                 return Err(GoonError::syntax(
                     "the target of an assignment must be a variable or an index",
                     target.span(),
@@ -602,7 +602,11 @@ impl Parser {
             TokenKind::True => Ok(Expr::Bool(true, token.span)),
             TokenKind::False => Ok(Expr::Bool(false, token.span)),
             TokenKind::Nil => Ok(Expr::Nil(token.span)),
-            TokenKind::Ident(name) => Ok(Expr::Ident(name, token.span)),
+            TokenKind::Ident(name) => Ok(Expr::Ident {
+                name,
+                local: None,
+                span: token.span,
+            }),
             TokenKind::LParen => {
                 let expr = self.expression()?;
                 self.expect(&TokenKind::RParen, "expected ')' after the expression")?;

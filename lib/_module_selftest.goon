@@ -24,6 +24,9 @@ let datetime = import("datetime");
 let async = import("async");
 let worker = import("worker");
 let shell = import("shell");
+let desktop = import("desktop");
+let game = import("game");
+let pm = import("pm");
 let i18n = import("i18n");
 let unicode = import("unicode");
 let dotenv = import("dotenv");
@@ -44,6 +47,9 @@ let pdf = import("pdf");
 let audio = import("audio");
 let rnd = import("random");
 let css = import("css");
+let html = import("html");
+let js = import("js");
+let terminal = import("terminal");
 let t = import("testing");
 
 function _close(a, b) {
@@ -1132,6 +1138,11 @@ t.test("image: resize, crop, blur and rotate", function() {
   t.assertEquals(rotated.width, 4);
   t.assertEquals(rotated.height, 4);
   t.assertEquals(rotated.pixels[3], [255, 0, 0]);
+  let blended = image.flatten(image.create(1, 1, [255, 0, 0, 128]), [0, 0, 255]);
+  t.assertEquals(blended.pixels[0], [128, 0, 127]);
+  let bmp = image.toBmp(picture);
+  t.assertEquals(slice(bmp, 0, 2), [66, 77]);
+  t.assertEquals(len(bmp), 54 + 12 * 4);
 });
 
 t.test("jpeg: encode and decode", function() {
@@ -1151,6 +1162,188 @@ t.test("jpeg: encode and decode", function() {
   let pixel = decoded.pixels[8 * 16 + 8];
   t.assertTrue(abs(pixel[0] - 128) < 8);
   t.assertTrue(abs(pixel[1] - 128) < 8);
+});
+
+t.test("web: cursor, scrollbar, audio and media helpers", function() {
+  t.assertEquals(css.cursorImage("paw.png", "auto"), "url(\"paw.png\"), auto");
+  t.assertEquals(css.cursorImage("paw.png", nil), "url(\"paw.png\"), auto");
+  t.assertEquals(css.cursorImageAt("paw.png", 4, 6, "pointer"), "url(\"paw.png\") 4 6, pointer");
+  t.assertTrue(contains(css.cursorRule("body", "paw.cur", "default"), "cursor: url(\"paw.cur\"), default;"));
+  t.assertTrue(contains(css.cursorRuleAt("a", "link.cur", 2, 2, "pointer"), "url(\"link.cur\") 2 2, pointer"));
+
+  let bars = css.scrollbar(".pane", {width: 8, thumb: "#888", track: "#111", hover: "#aaa"});
+  t.assertTrue(contains(bars, "scrollbar-width: thin"));
+  t.assertTrue(contains(bars, "scrollbar-color: #888 #111"));
+  t.assertTrue(contains(bars, ".pane::-webkit-scrollbar {"));
+  t.assertTrue(contains(bars, "width: 8px"));
+  t.assertTrue(contains(bars, ".pane::-webkit-scrollbar-thumb:hover"));
+  t.assertTrue(contains(bars, "background: #aaa"));
+  let hidden = css.scrollbarHidden(".pane");
+  t.assertTrue(contains(hidden, "scrollbar-width: none"));
+  t.assertTrue(contains(hidden, ".pane::-webkit-scrollbar {"));
+  t.assertTrue(contains(css.scrollSnap(".pane", "y", "proximity"), "scroll-snap-type: y proximity"));
+
+  let player = html.render(html.audio([{src: "song.mp3", type: "audio/mpeg"}, "song.ogg"], {loop: "loop"}));
+  t.assertTrue(contains(player, "<audio"));
+  t.assertTrue(contains(player, "controls=\"controls\""));
+  t.assertTrue(contains(player, "<source src=\"song.mp3\" type=\"audio/mpeg\">"));
+  t.assertTrue(contains(player, "<source src=\"song.ogg\">"));
+  t.assertTrue(contains(player, "loop=\"loop\""));
+  t.assertEquals(html.render(html.audio("one.mp3", nil)),
+    "<audio controls=\"controls\" src=\"one.mp3\">Your browser does not support audio.</audio>");
+  t.assertFalse(contains(html.render(html.audio("one.mp3", {controls: false})), "controls="));
+
+  t.assertEquals(js.playMedia("#song"), "document.querySelector(\"#song\").play();");
+  t.assertEquals(js.pauseMedia("#song"), "document.querySelector(\"#song\").pause();");
+  t.assertTrue(contains(js.toggleMedia("#song"), ".paused"));
+  t.assertEquals(js.setVolume("#song", 2), "document.querySelector(\"#song\").volume = 1;");
+  t.assertEquals(js.setVolume("#song", -1), "document.querySelector(\"#song\").volume = 0;");
+  t.assertEquals(js.playSound("ping.mp3"), "new Audio(\"ping.mp3\").play();");
+  t.assertTrue(contains(js.clickSound("#go", "ping.mp3"), "addEventListener(\"click\""));
+  t.assertTrue(contains(js.scrollProgress(".pane", "update"), "addEventListener(\"scroll\""));
+  t.assertTrue(contains(js.scrollProgress(".pane", "update"), "(update)(percent)"));
+  t.assertEquals(js.scrollTo(120, "smooth"), "window.scrollTo({top: 120, behavior: \"smooth\"});");
+});
+
+t.test("terminal: colorama-style colors", function() {
+  let esc = chr(27);
+  let state = terminal.init({color: true});
+  t.assertTrue(state.enabled);
+  t.assertTrue(terminal.enabled());
+  t.assertEquals(terminal.paint("x", {fore: "red"}), esc + "[31mx" + esc + "[0m");
+  t.assertEquals(terminal.paint("x", {fore: "red", back: "blue", styles: ["bold", "underline"]}),
+    esc + "[31;44;1;4mx" + esc + "[0m");
+  t.assertEquals(terminal.foreground("x", "green"), esc + "[32mx" + esc + "[0m");
+  t.assertEquals(terminal.background("x", "red"), esc + "[41mx" + esc + "[0m");
+  t.assertEquals(terminal.rgb("x", 1, 2, 3), esc + "[38;2;1;2;3mx" + esc + "[0m");
+  t.assertEquals(terminal.color256("x", 200), esc + "[38;5;200mx" + esc + "[0m");
+  t.assertTrue(contains(terminal.success("done"), "✔"));
+  t.assertTrue(contains(terminal.failure("no"), esc + "[31m"));
+  t.assertTrue(contains(terminal.warning("careful"), esc + "[33m"));
+  t.assertTrue(contains(terminal.info("note"), esc + "[36m"));
+});
+
+t.test("terminal: enabling, autoreset and stripping", function() {
+  let esc = chr(27);
+  terminal.init({color: false});
+  t.assertFalse(terminal.enabled());
+  t.assertEquals(terminal.paint("x", {fore: "red"}), "x");
+  t.assertEquals(terminal.success("done"), "✔ done");
+  t.assertEquals(terminal.reset(), "");
+  terminal.setEnabled(true);
+  t.assertEquals(terminal.strip(terminal.paint("x", {fore: "red"})), "x");
+  terminal.init({color: true, autoreset: false});
+  t.assertFalse(endsWith(terminal.paint("x", {fore: "red"}), esc + "[0m"));
+  t.assertEquals(terminal.paint("x", {fore: "red"}), esc + "[31mx");
+  terminal.setAutoreset(true);
+  t.assertTrue(endsWith(terminal.paint("x", {fore: "red"}), esc + "[0m"));
+  let unknown = try(function() { return terminal.paint("x", {fore: "nope"}); });
+  t.assertFalse(unknown.ok);
+});
+
+t.test("terminal: control sequences and prompts", function() {
+  let esc = chr(27);
+  t.assertEquals(terminal.clear(), esc + "[2J" + esc + "[H");
+  t.assertEquals(terminal.moveTo(2, 3), esc + "[2;3H");
+  t.assertEquals(terminal.moveUp(2), esc + "[2A");
+  t.assertEquals(terminal.hideCursor(), esc + "[?25l");
+  t.assertEquals(terminal.showCursor(), esc + "[?25h");
+  t.assertTrue(contains(terminal.hyperlink("https://goon.dev", "site"), "]8;;"));
+  t.assertTrue(contains(terminal.title("goon"), "]0;goon"));
+  t.assertEquals(terminal.spinner(0), "|");
+  t.assertEquals(terminal.spinner(4), "|");
+  t.assertEquals(terminal.spinner(-1), "\\");
+  t.assertTrue(contains(terminal.promptText("Name", "Ada"), "Name"));
+  t.assertTrue(contains(terminal.promptText("Name", "Ada"), "[Ada]"));
+});
+
+t.test("game: geometry, keyboard and camera", function() {
+  let a = game.rectangle(0, 0, 10, 10);
+  let b = game.rectangle(5, 5, 10, 10);
+  let c = game.rectangle(20, 20, 5, 5);
+  t.assertTrue(game.overlap(a, b));
+  t.assertFalse(game.overlap(a, c));
+  t.assertTrue(game.containsPoint(a, 9, 9));
+  t.assertFalse(game.containsPoint(a, 10, 9));
+  t.assertEquals(game.distance(0, 0, 3, 4), 5);
+  t.assertEquals(game.lerp(0, 10, 0.5), 5);
+  t.assertEquals(game.fps(0.5), 2);
+  t.assertEquals(game.fps(0), 0);
+
+  let keys = game.keyboard();
+  keys.update({type: "key", key: 37});
+  t.assertTrue(keys.wasPressed(37));
+  t.assertTrue(keys.wasPressed("37"));
+  t.assertEquals(keys.last(), "37");
+  keys.update({type: "click", key: 0});
+  t.assertTrue(keys.wasPressed(37));
+  keys.clear();
+  t.assertFalse(keys.wasPressed(37));
+
+  let cam = game.camera(10, 20, 2);
+  t.assertEquals(cam.toScreen(10, 20), [0, 0]);
+  t.assertEquals(cam.toScreen(15, 30), [10, 20]);
+  t.assertEquals(cam.toWorld(10, 20), [15, 30]);
+  cam.follow(100, 100, 200, 100);
+  t.assertEquals(cam.x, 50);
+  t.assertEquals(cam.y, 75);
+});
+
+t.test("game: tilemaps, animation and particles", function() {
+  let map = game.tilemap(3, 2, 16, [0, 1, 2, 3, 4, 5]);
+  t.assertEquals(game.tileAt(map, 0, 0), 0);
+  t.assertEquals(game.tileAt(map, 2, 1), 5);
+  t.assertEquals(game.tileAt(map, 3, 1), nil);
+  t.assertEquals(game.tileAt(map, -1, 0), nil);
+  t.assertEquals(game.tileIndexAt(map, 17, 20), [1, 1]);
+  t.assertEquals(game.tileRect(map, 1, 1), {x: 16, y: 16, width: 16, height: 16});
+
+  let frames = game.animation(["a", "b", "c"], 2);
+  t.assertEquals(game.frameAt(frames, 0), "a");
+  t.assertEquals(game.frameAt(frames, 3), "b");
+  t.assertEquals(game.frameAt(frames, 6), "a");
+  t.assertEquals(game.frameAt(game.animation([], 1), 0), nil);
+
+  let sparks = game.particles();
+  sparks.spawn(0, 0, 8, 10);
+  t.assertEquals(len(sparks.items), 8);
+  sparks.update(0.1);
+  t.assertTrue(sparks.items[0].life < 1);
+  for i in range(0, 20) {
+    sparks.update(0.1);
+  }
+  t.assertEquals(len(sparks.items), 0);
+});
+
+t.test("desktop: helpers load", function() {
+  t.assertEquals(type(desktop.app), "function");
+  t.assertEquals(type(desktop.primaryButton), "function");
+  t.assertEquals(desktop.centered(1000, 800, 400, 200), [300, 300]);
+});
+
+t.test("pm: package manager basics", function() {
+  t.assertEquals(type(pm.path), "function");
+  t.assertEquals(type(pm.list), "function");
+  t.assertEquals(type(pm.install), "function");
+  t.assertEquals(type(pm.remove), "function");
+  t.assertEquals(type(pm.update), "function");
+  t.assertEquals(type(pm.info), "function");
+  t.assertEquals(type(pm.use), "function");
+  t.assertEquals(type(pm.path), "function");
+  t.assertEquals(type(pm.config), "function");
+  t.assertEquals(type(pm.registries), "function");
+  let list = pm.list();
+  t.assertEquals(type(list), "list");
+  let cfg = pm.config();
+  t.assertEquals(type(cfg.path), "string");
+  t.assertEquals(type(cfg.registries), "list");
+  let regs = pm.registries();
+  t.assertEquals(type(regs), "list");
+  t.assertTrue(len(regs) >= 1);
+  let notInstalled = try(function() {
+    return pm.pathFor("goon-pm-does-not-exist");
+  });
+  t.assertFalse(notInstalled.ok);
 });
 
 t.exitWithSummary();

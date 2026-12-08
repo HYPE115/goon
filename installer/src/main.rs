@@ -1,3 +1,5 @@
+#![windows_subsystem = "windows"]
+
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -7,12 +9,25 @@ use std::process::{Command, Stdio};
 const PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.bin"));
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Creates a command with no console window: this installer is a GUI program
+/// and every child's output is piped or redirected anyway.
+fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// Notifies running processes that environment variables changed.
 const BROADCAST_ENV: &str = r#"
 $sig='[DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);';
 Add-Type -MemberDefinition $sig -Name Win32Env -Namespace GoonSetup | Out-Null;
 $res=[UIntPtr]::Zero;
-#[GoonSetup.Win32Env]::SendMessageTimeout([IntPtr]0xffff,0x1A,[UIntPtr]::Zero,'Environment',2,5000,[ref]$res) | Out-Null;
+#[GoonSetup.Win32Env]::SendMessageTimeout([IntPtr]0xffff,0x1A,[UIntPtr]::Zero,'Environment',2,100,[ref]$res) | Out-Null;
 "#;
 
 /// Tells Explorer that file associations changed.
@@ -37,13 +52,10 @@ fn main() {
 
 struct Config {
     add_path: bool,
-    start_menu: bool,
-    desktop: bool,
     silent: bool,
     uninstall: bool,
     machine: bool,
     gui: bool,
-    associate: bool,
     no_update_check: bool,
     schedule_update: Option<PathBuf>,
     remove_update: bool,
@@ -55,13 +67,10 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             add_path: false,
-            start_menu: false,
-            desktop: false,
             silent: false,
             uninstall: false,
             machine: false,
             gui: false,
-            associate: true,
             no_update_check: false,
             schedule_update: None,
             remove_update: false,
@@ -83,17 +92,9 @@ fn run() -> Result<i32, String> {
             "--gui" => cfg.gui = true,
             "--silent" | "/S" => cfg.silent = true,
             "--path" => cfg.add_path = true,
-            "--startmenu" => cfg.start_menu = true,
-            "--desktop" => cfg.desktop = true,
-            "--all" => {
-                cfg.add_path = true;
-                cfg.start_menu = true;
-                cfg.desktop = true;
-            }
+            "--all" => cfg.add_path = true,
             "--machine" | "/M" => cfg.machine = true,
             "--uninstall" => cfg.uninstall = true,
-            "--associate" => cfg.associate = true,
-            "--no-associate" => cfg.associate = false,
             "--no-update-check" => cfg.no_update_check = true,
             "--update-check" => cfg.no_update_check = false,
             "--remove-update" => cfg.remove_update = true,
@@ -181,7 +182,7 @@ fn run() -> Result<i32, String> {
         if cfg.uninstall {
             return Err("--gui cannot be combined with --uninstall".into());
         }
-        return launch_gui_installer(cfg.no_update_check, cfg.associate);
+        return launch_gui_installer(cfg.no_update_check);
     }
 
     let mut install_dir = match dir {
@@ -214,7 +215,7 @@ fn run() -> Result<i32, String> {
         return relaunch_elevated(effective_args(&cfg, &install_dir));
     }
 
-    if !cfg.silent && !(cfg.add_path || cfg.start_menu || cfg.desktop) {
+    if !cfg.silent && !cfg.add_path {
         println!("  Install directory:");
         println!("    {}", install_dir.display());
         println!();
@@ -244,9 +245,6 @@ fn run() -> Result<i32, String> {
         println!();
         let scope = if cfg.machine { "system" } else { "user" };
         cfg.add_path = ask(&format!("  Add GOON to {scope} PATH? [Y/n]: "), true);
-        cfg.start_menu = ask("  Create Start Menu shortcuts? [Y/n]: ", true);
-        cfg.desktop = ask("  Create Desktop shortcut? [Y/n]: ", true);
-        cfg.associate = ask("  Open .goon files with GOON (Open with)? [Y/n]: ", true);
         println!();
     }
 
@@ -266,19 +264,9 @@ fn install_goon(install_dir: &Path, cfg: Config) -> Result<i32, String> {
             println!("  [ok] Added to user PATH");
         }
     }
-    if cfg.start_menu {
-        create_start_menu(install_dir, cfg.machine)?;
-        println!("  [ok] Created Start Menu shortcuts");
-    }
-    if cfg.desktop {
-        create_desktop_shortcut(install_dir, cfg.machine)?;
-        println!("  [ok] Created Desktop shortcut");
-    }
-    if cfg.associate {
-        match apply_file_association(install_dir, cfg.machine) {
-            Ok(()) => println!("  [ok] .goon files open with GOON (Open with)"),
-            Err(e) => println!("  [warn] could not register the .goon association: {e}"),
-        }
+    match apply_file_association(install_dir, cfg.machine) {
+        Ok(()) => println!("  [ok] .goon files open with GOON (Open with)"),
+        Err(e) => println!("  [warn] could not register the .goon association: {e}"),
     }
 
     // Keep the installer next to the app so it can uninstall itself later.
@@ -374,7 +362,7 @@ fn is_writable_dir(dir: &Path) -> bool {
 }
 
 fn is_elevated() -> bool {
-    Command::new("net")
+    command("net")
         .arg("session")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -412,17 +400,8 @@ fn effective_args(cfg: &Config, dir: &Path) -> Vec<String> {
     if cfg.add_path {
         args.push("--path".to_string());
     }
-    if cfg.start_menu {
-        args.push("--startmenu".to_string());
-    }
-    if cfg.desktop {
-        args.push("--desktop".to_string());
-    }
     if cfg.no_update_check {
         args.push("--no-update-check".to_string());
-    }
-    if !cfg.associate {
-        args.push("--no-associate".to_string());
     }
     args
 }
@@ -443,7 +422,7 @@ fn relaunch_elevated(args: Vec<String>) -> Result<i32, String> {
         exe = ps_quote(exe.to_string_lossy().as_ref()),
         arg = ps_quote(&joined)
     );
-    let status = Command::new("powershell")
+    let status = command("powershell")
         .args([
             "-NoProfile",
             "-ExecutionPolicy",
@@ -495,19 +474,15 @@ fn print_help() {
         "                   default: %LOCALAPPDATA%\\Goon, or %ProgramFiles%\\Goon with --machine"
     );
     println!("  --path           Add GOON to PATH (system PATH with --machine)");
-    println!("  --startmenu      Create Start Menu shortcuts");
-    println!("  --desktop        Create Desktop shortcut");
-    println!("  --all            Enable path + startmenu + desktop");
-    println!("  --associate      Open .goon files with GOON (default)");
-    println!("  --no-associate   Leave the .goon association alone");
-    println!("  --machine        Install for all users: %ProgramFiles%\\Goon, system PATH (HKLM),");
-    println!("                   common Start Menu and Public Desktop; requests UAC elevation");
+    println!("  --all            Add GOON to PATH (same as --path)");
+    println!("  --machine        Install for all users: %ProgramFiles%\\Goon, system PATH (HKLM);");
+    println!("                   requests UAC elevation");
     println!("  --no-update-check  Do not schedule the daily GitHub update check");
     println!("  --silent         No prompts");
     println!("  --uninstall      Uninstall (add --machine to also remove the system PATH entry)");
 }
 
-fn launch_gui_installer(no_update_check: bool, associate: bool) -> Result<i32, String> {
+fn launch_gui_installer(no_update_check: bool) -> Result<i32, String> {
     let temp = env::temp_dir().join(format!("goon-setup-gui-{}", std::process::id()));
     let _ = fs::remove_dir_all(&temp);
     install_payload(&temp)?;
@@ -520,19 +495,16 @@ fn launch_gui_installer(no_update_check: bool, associate: bool) -> Result<i32, S
     }
 
     let setup = env::current_exe().map_err(|e| format!("cannot locate this installer: {e}"))?;
-    let mut command = Command::new(&goon);
-    command
+    let mut child = command(&goon);
+    child
         .arg(&script)
         .current_dir(&temp)
         .env("GOON_SETUP", &setup)
         .env("GOON_VERSION", VERSION);
     if no_update_check {
-        command.env("GOON_NO_UPDATE_CHECK", "1");
+        child.env("GOON_NO_UPDATE_CHECK", "1");
     }
-    if !associate {
-        command.env("GOON_NO_ASSOCIATE", "1");
-    }
-    let status = command
+    let status = child
         .status()
         .map_err(|e| format!("cannot start the graphical installer: {e}"))?;
 
@@ -592,9 +564,13 @@ fn read_bytes<'a>(buf: &'a [u8], i: &mut usize, len: usize) -> Result<&'a [u8], 
 
 fn add_to_path(dir: &Path) -> Result<(), String> {
     let dir_s = dir.to_string_lossy().to_string();
+    // Write HKCU\Environment directly and broadcast with a short timeout:
+    // [Environment]::SetEnvironmentVariable broadcasts with a long timeout,
+    // which blocks for tens of seconds when a top-level window is busy.
     let ps = format!(
-        "$d='{}'; $p=[Environment]::GetEnvironmentVariable('Path','User'); if(-not $p){{$p=''}}; $parts=$p.Split(';') | Where-Object {{$_}}; if($parts -notcontains $d){{ [Environment]::SetEnvironmentVariable('Path',(($parts + $d) -join ';'),'User'); 'ok' }} else {{ 'ok' }}",
-        dir_s.replace("'", "''")
+        "$d='{}'; $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$true); if(-not $key){{ $key=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment') }}; $cur=$key.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); if($null -eq $cur){{$cur=''}}; $parts=@($cur.Split(';') | Where-Object {{$_}}); if($parts -notcontains $d){{ $key.SetValue('Path',(($parts + $d) -join ';'),[Microsoft.Win32.RegistryValueKind]::ExpandString) }}; $key.Close(); {broadcast} 'ok'",
+        dir_s.replace("'", "''"),
+        broadcast = BROADCAST_ENV
     );
     run_powershell(&ps)
 }
@@ -602,8 +578,9 @@ fn add_to_path(dir: &Path) -> Result<(), String> {
 fn remove_from_path(dir: &Path) -> Result<(), String> {
     let dir_s = dir.to_string_lossy().to_string();
     let ps = format!(
-        "$d='{}'; $p=[Environment]::GetEnvironmentVariable('Path','User'); if($p){{ $parts=$p.Split(';') | Where-Object {{$_ -and $_ -ne $d}}; [Environment]::SetEnvironmentVariable('Path',($parts -join ';'),'User') }}; 'ok'",
-        dir_s.replace("'", "''")
+        "$d='{}'; $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$true); if($key){{ $cur=$key.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); if($null -eq $cur){{$cur=''}}; $parts=@($cur.Split(';') | Where-Object {{$_ -and $_ -ne $d}}); $key.SetValue('Path',($parts -join ';'),[Microsoft.Win32.RegistryValueKind]::ExpandString); $key.Close(); {broadcast} }}; 'ok'",
+        dir_s.replace("'", "''"),
+        broadcast = BROADCAST_ENV
     );
     run_powershell(&ps)
 }
@@ -653,51 +630,6 @@ if($key){{
 "#,
         d = d,
         broadcast = BROADCAST_ENV
-    );
-    run_powershell(&ps)
-}
-
-fn create_start_menu(dir: &Path, machine: bool) -> Result<(), String> {
-    let dir_s = dir.to_string_lossy().replace("'", "''");
-    let folder = if machine {
-        "Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs\\Goon'"
-    } else {
-        "Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\Goon'"
-    };
-    let scope = if machine { " --machine" } else { "" };
-    let ps = format!(
-        r#"
-$dir='{dir}'; $folder={folder};
-New-Item -ItemType Directory -Force -Path $folder | Out-Null;
-$w=New-Object -ComObject WScript.Shell;
-$s=$w.CreateShortcut((Join-Path $folder 'Goon (REPL).lnk')); $s.TargetPath=(Join-Path $dir 'goon.exe'); $s.WorkingDirectory=$dir; $s.Description='GOON REPL'; $s.Save();
-$s2=$w.CreateShortcut((Join-Path $folder 'Goon Folder.lnk')); $s2.TargetPath=$dir; $s2.Description='Open GOON folder'; $s2.Save();
-$s3=$w.CreateShortcut((Join-Path $folder 'Uninstall Goon.lnk')); $s3.TargetPath=(Join-Path $dir 'goon-setup.exe'); $s3.Arguments='--uninstall{scope} --dir "'+$dir+'"'; $s3.WorkingDirectory=$dir; $s3.Description='Uninstall GOON'; $s3.Save();
-'ok'
-"#,
-        dir = dir_s,
-        folder = folder,
-        scope = scope
-    );
-    run_powershell(&ps)
-}
-
-fn create_desktop_shortcut(dir: &Path, machine: bool) -> Result<(), String> {
-    let dir_s = dir.to_string_lossy().replace("'", "''");
-    let desktop = if machine {
-        "Join-Path $env:PUBLIC 'Desktop'"
-    } else {
-        "[Environment]::GetFolderPath('Desktop')"
-    };
-    let ps = format!(
-        r#"
-$dir='{dir}'; $desktop={desktop};
-$w=New-Object -ComObject WScript.Shell;
-$s=$w.CreateShortcut((Join-Path $desktop 'Goon.lnk')); $s.TargetPath=(Join-Path $dir 'goon.exe'); $s.WorkingDirectory=$dir; $s.Description='GOON language'; $s.Save();
-'ok'
-"#,
-        dir = dir_s,
-        desktop = desktop
     );
     run_powershell(&ps)
 }
@@ -898,7 +830,7 @@ fn remove_command_shim() {
 }
 
 fn run_powershell(script: &str) -> Result<(), String> {
-    let out = Command::new("powershell")
+    let out = command("powershell")
         .args([
             "-NoProfile",
             "-ExecutionPolicy",
@@ -986,7 +918,7 @@ fn schedule_self_delete(dir: &Path) {
         "Start-Sleep -Seconds 2; Remove-Item -LiteralPath {} -Recurse -Force -ErrorAction SilentlyContinue",
         ps_quote(dir.to_string_lossy().as_ref())
     );
-    let _ = Command::new("powershell")
+    let _ = command("powershell")
         .args([
             "-NoProfile",
             "-WindowStyle",

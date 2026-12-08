@@ -3,12 +3,16 @@ mod builtins;
 mod error;
 mod interpreter;
 mod lexer;
+mod memory;
+mod native;
 mod parser;
 mod permissions;
+mod resolver;
 mod span;
 mod token;
 mod ui;
 mod value;
+mod vm;
 mod wrap;
 
 use std::env;
@@ -76,6 +80,7 @@ struct RunOptions {
     ring: u8,
     allow: Vec<String>,
     deny: Vec<String>,
+    max_memory: u64,
     file: Option<String>,
     program_args: Vec<String>,
     help: bool,
@@ -87,6 +92,7 @@ impl Default for RunOptions {
             ring: DEFAULT_RING,
             allow: Vec::new(),
             deny: Vec::new(),
+            max_memory: memory::DEFAULT_LIMIT,
             file: None,
             program_args: Vec::new(),
             help: false,
@@ -157,6 +163,17 @@ fn parse_run_args(args: &[String]) -> Result<RunOptions, String> {
                     .ok_or_else(|| format!("{} needs a permission name", arg))?;
                 options.deny.push(value.clone());
                 i += 2;
+            }
+            "--max-memory" | "--memory" => {
+                let value = args.get(i + 1).ok_or_else(|| {
+                    "--max-memory needs a size such as 2G, 512M or a number of bytes".to_string()
+                })?;
+                options.max_memory = memory::parse_size(value)?;
+                i += 2;
+            }
+            _ if arg.starts_with("--max-memory=") => {
+                options.max_memory = memory::parse_size(&arg["--max-memory=".len()..])?;
+                i += 1;
             }
             _ if arg.starts_with("--ring=") => {
                 options.ring = parse_ring(&arg["--ring=".len()..])?;
@@ -506,6 +523,45 @@ fn run_file(args: &[String]) -> i32 {
         return 0;
     }
     let path = match &options.file {
+        Some(path) if path == "pm" || path == "install" => {
+            // `goon pm <args...>` and `goon install <folder>` delegate to the
+            // package manager module. The module lives next to the source
+            // tree, so look for lib/pm.goon beside the executable and then
+            // walk up the directory tree.
+            let mut pm = None;
+            let mut dir = match env::current_exe() {
+                Ok(exe) => exe.parent().unwrap_or(Path::new(".")).to_path_buf(),
+                Err(_) => PathBuf::from("."),
+            };
+            for _ in 0..8 {
+                let candidate = dir.join("lib").join("pm.goon");
+                if candidate.is_file() {
+                    pm = Some(candidate);
+                    break;
+                }
+                if !dir.pop() {
+                    break;
+                }
+            }
+            // For `goon install <folder>`, pass the folder via an env var so
+            // the GOON module can read it without path resolution issues.
+            if path == "install" && !options.program_args.is_empty() {
+                env::set_var("GOON_PM_FOLDER", &options.program_args[0]);
+            }
+            match pm {
+                Some(p) => match p.to_str() {
+                    Some(s) => s.to_string(),
+                    None => {
+                        eprintln!("goon: cannot resolve package manager path");
+                        return 2;
+                    }
+                },
+                None => {
+                    eprintln!("goon: cannot find lib/pm.goon");
+                    return 2;
+                }
+            }
+        }
         Some(path) => path.clone(),
         None => {
             eprintln!("usage: goon [options] <file.goon> [arguments...]");
@@ -522,6 +578,7 @@ fn run_file(args: &[String]) -> i32 {
 
     let mut interpreter = Interpreter::new(options.program_args.clone());
     interpreter.script = Some(path.clone());
+    interpreter.memory_limit = options.max_memory;
     if let Err(message) = apply_permissions(&mut interpreter, &options) {
         eprintln!("goon: {}", message);
         return 2;
@@ -619,8 +676,10 @@ fn ast_file(args: &[String]) -> i32 {
 }
 
 fn execute(interpreter: &mut Interpreter, source: &str) -> Result<(), error::GoonError> {
-    let program = parse_source(source)?;
-    interpreter.run(&program)
+    let mut program = parse_source(source)?;
+    let globals = interpreter.globals.visible_names();
+    resolver::Resolver::resolve_program(&mut program, globals);
+    interpreter.run_compiled(&program)
 }
 
 fn repl() -> i32 {
@@ -872,7 +931,7 @@ fn is_incomplete(source: &str) -> bool {
 fn update_cmd(args: &[String]) -> i32 {
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
         println!(
-            "GOON updater\n\nUsage:\n  goon update --check             ask GitHub for the latest version\n  goon update <source>            update from a local dir, goon.exe, or goon-setup.exe\n  goon update --url <url>         download goon-setup.exe from URL (uses curl)\n\nThe updater replaces goon.exe and copies examples/, selfhost/, lib/ and update.goon into the current install directory."
+            "GOON updater\n\nUsage:\n  goon update --check             ask GitHub for the latest version\n  goon update <source>            update from a local dir, goon.exe, or goon-setup.exe\n  goon update --url <url>         download goon-setup.exe from URL (uses curl)\n\nThe updater replaces goon.exe and copies selfhost/, lib/ and update.goon into the current install directory."
         );
         return 0;
     }
@@ -1034,7 +1093,7 @@ fn update_cmd(args: &[String]) -> i32 {
         return 1;
     }
 
-    for sub in ["examples", "selfhost", "lib"] {
+    for sub in ["selfhost", "lib"] {
         let src = src_dir.join(sub);
         if src.is_dir() {
             let dst = install_dir.join(sub);
@@ -1109,6 +1168,7 @@ fn print_help() {
          \x20 --sandbox                alias for --ring 3 (compute + console only)\n\
          \x20 --allow <perm[,perm]>    grant permissions (admin is required for 'admin')\n\
          \x20 --deny <perm[,perm]>     revoke permissions\n\
+         \x20 --max-memory <size>      memory budget, 2G by default (0 removes it)\n\
          \n\
          Rings: 0 kernel, 1 system, 2 user, 3 sandbox.\n\
          Permissions: admin, fs.read, fs.write, process, net, env, ui, gfx, clock, exit.",
@@ -1126,6 +1186,7 @@ fn print_run_help() {
          \x20 --sandbox                alias for --ring 3 (compute + console only)\n\
          \x20 --allow <perm[,perm]>    grant permissions\n\
          \x20 --deny <perm[,perm]>     revoke permissions\n\
+         \x20 --max-memory <size>      memory budget, 2G by default (0 removes it)\n\
          \x20 --                       stop parsing options\n\
          \n\
          Permissions: admin, fs.read, fs.write, process, net, env, ui, gfx, clock, exit."

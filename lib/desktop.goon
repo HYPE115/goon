@@ -1,0 +1,192 @@
+// Desktop application helpers over the Win32 UI builtins.
+//
+//   let desktop = import("desktop");
+//   let app = desktop.app("Notes", 720, 480);
+//   let title = desktop.field(app, "Title", 24, 24, 300);
+//   let save = desktop.primaryButton(app, "Save", 24, 90, 120, 32);
+//   desktop.run(app, function(event) {
+//     if (event.type == "click" and event.control == save) {
+//       desktop.alert("Notes", "Saved: " + uiGetText(title));
+//     }
+//     return true;
+//   });
+//
+// These are thin wrappers around the native ui* builtins (Windows only), so a
+// desktop app stays ordinary GOON: no extra runtime is needed.
+
+function _option(options, name, fallback) {
+  if (options == nil or not has(options, name) or options[name] == nil) {
+    return fallback;
+  }
+  return options[name];
+}
+
+// Centered position for a window of width x height on a screen.
+function centered(screenWidth, screenHeight, width, height) {
+  return [int((screenWidth - width) / 2), int((screenHeight - height) / 2)];
+}
+
+// A styled, centered window with desktop defaults. Options override any of
+// the theme keys accepted by uiWindowStyled (minWidth, accent, ...).
+function app(title, width, height, options) {
+  let config = {
+    dark: true,
+    frameless: true,
+    titlebar: true,
+    center: true,
+    rounded: true,
+    shadow: true,
+    background: "#0F1115",
+    surface: "#171A21",
+    foreground: "#F3F4F6",
+    muted: "#9CA3AF",
+    accent: "#5B8CFF",
+    accentText: "#07101F",
+    border: "#2A2F3A",
+  };
+  if (options != nil) {
+    for key in options {
+      config[key] = options[key];
+    }
+  }
+  return uiWindowStyled(title, width, height, config);
+}
+
+// ------------------------------- dialogs ----------------------------------
+
+function alert(title, message) {
+  uiMessage(title, message);
+}
+
+// Named showError because `error` is a language builtin.
+function showError(title, message) {
+  uiError(title, message);
+}
+
+// OK / Cancel question.
+function ask(title, message) {
+  return uiAsk(title, message);
+}
+
+// ----------------------------- file dialogs -------------------------------
+
+function pickFile(window, title, filter) {
+  return uiChooseFile(window, title, filter);
+}
+
+function pickFolder(window, title) {
+  return uiChooseFolder(window, title);
+}
+
+function saveFile(window, title, filter, defaultName) {
+  return uiSaveFile(window, title, filter, defaultName);
+}
+
+// ------------------------------- clipboard --------------------------------
+
+function copy(text) {
+  uiSetClipboard(text);
+}
+
+function paste() {
+  return uiGetClipboard();
+}
+
+function openUrl(url) {
+  uiOpenUrl(url);
+}
+
+// ---------------------------- window helpers ------------------------------
+
+function screen() {
+  return uiScreenSize();
+}
+
+function dpi() {
+  return uiDpi();
+}
+
+function minimize(window) {
+  uiMinimize(window);
+}
+
+function maximize(window) {
+  uiMaximize(window);
+}
+
+function restore(window) {
+  uiRestore(window);
+}
+
+function close(window) {
+  uiClose(window);
+}
+
+// Moves the window to the center of the screen.
+function center(window, width, height) {
+  let size = uiScreenSize();
+  let spot = centered(size.width, size.height, width, height);
+  uiMove(window, spot[0], spot[1]);
+}
+
+// Runs the event loop: handler(event) returns false to close.
+function run(window, handler) {
+  uiRun(window, handler);
+}
+
+// Starts a repeating UI timer. The callback receives events through run().
+function timer(window, id, milliseconds) {
+  uiSetTimer(window, id, milliseconds);
+  return {
+    id: id,
+    stop: function() {
+      uiStopTimer(window, id);
+    },
+  };
+}
+
+// -------------------------------- widgets ---------------------------------
+
+function panel(window, x, y, width, height, options) {
+  let control = uiPanel(window, "", x, y, width, height);
+  let style = {background: "#14171E", border: "#262B35", radius: 12};
+  if (options != nil) {
+    for key in options {
+      style[key] = options[key];
+    }
+  }
+  uiStyle(control, style);
+  return control;
+}
+
+// A caption plus an input, aligned vertically. Returns the input handle.
+function field(window, label, x, y, width) {
+  let caption = uiLabel(window, label, x, y, width, 18);
+  uiStyle(caption, {foreground: "#C7CBD4"});
+  return uiInput(window, "", x, y + 20, width, 28);
+}
+
+function primaryButton(window, label, x, y, width, height) {
+  let button = uiButton(window, label, x, y, width, height);
+  uiStyle(button, {variant: "primary", radius: 8});
+  return button;
+}
+
+function secondaryButton(window, label, x, y, width, height) {
+  let button = uiButton(window, label, x, y, width, height);
+  uiStyle(button, {variant: "secondary", radius: 8});
+  return button;
+}
+
+function ghostButton(window, label, x, y, width, height) {
+  let button = uiButton(window, label, x, y, width, height);
+  uiStyle(button, {variant: "ghost", radius: 8});
+  return button;
+}
+
+// A muted status line.
+function status(window, message, x, y, width) {
+  let label = uiLabel(window, message, x, y, width, 20);
+  uiStyle(label, {foreground: "#9CA3AF"});
+  return label;
+}

@@ -3,12 +3,15 @@
 // Run it with:
 //   goon installer\install.goon
 //
-// It copies goon.exe, examples, selfhost, the standard library, and README.md
-// into a target folder, can add GOON to PATH, create Start Menu / Desktop
-// shortcuts, associate .goon files with GOON, and register a daily GitHub
-// update check. The "all users" mode re-launches itself elevated through UAC.
+// It copies goon.exe, selfhost, the standard library, and README.md into a
+// target folder, adds GOON to PATH, associates .goon files with GOON, and
+// registers a daily GitHub update check. The "all users" mode re-launches
+// itself elevated through UAC.
 
 // ---------------------------------------------------------------- utilities
+
+let png = import("png");
+let image = import("image");
 
 function joinPath(base, name) {
   if (endsWith(base, "\\") or endsWith(base, "/")) {
@@ -77,7 +80,12 @@ function samePath(left, right) {
 // Tells Explorer and other applications that the environment changed, so new
 // terminals pick up the updated PATH without signing out.
 function broadcastEnv() {
-  return " $sig='[DllImport(\"user32.dll\", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);'; Add-Type -MemberDefinition $sig -Name Win32Env -Namespace GoonSetup | Out-Null; $res=[UIntPtr]::Zero; [GoonSetup.Win32Env]::SendMessageTimeout([IntPtr]0xffff,0x1A,[UIntPtr]::Zero,'Environment',2,5000,[ref]$res) | Out-Null;";
+  // A short timeout matters: the broadcast reaches every top-level window and
+  // waits up to the timeout for each one. This installer's own window is busy
+  // running this script, so a 5 s timeout stacked up to a ~35 s freeze (the
+  // window showed the blue spinner and "Not responding"). 100 ms is enough for
+  // Explorer to refresh its environment.
+  return " $sig='[DllImport(\"user32.dll\", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);'; Add-Type -MemberDefinition $sig -Name Win32Env -Namespace GoonSetup | Out-Null; $res=[UIntPtr]::Zero; [GoonSetup.Win32Env]::SendMessageTimeout([IntPtr]0xffff,0x1A,[UIntPtr]::Zero,'Environment',2,100,[ref]$res) | Out-Null;";
 }
 
 function runPowerShell(script) {
@@ -94,10 +102,46 @@ function flag(value) {
   return "0";
 }
 
+function tempDir() {
+  let base = getEnv("TEMP");
+  if (base == nil or base == "") { base = getEnv("TMP"); }
+  if (base == nil or base == "") { base = cwd(); }
+  return base;
+}
+
+// Returns the logo to draw: {path, width, height, temporary}. uiDrawImage only
+// loads BMP files, so logo.bmp (pre-rendered from logo.png) is used when it is
+// available; otherwise logo.png is decoded, which is correct but slow (the
+// pure-GOON PNG decoder takes seconds on a full-size logo).
+function prepareLogo(maxWidth, maxHeight) {
+  let ready = joinPath(scriptRoot(), "logo.bmp");
+  if (fileExists(ready) and maxWidth >= 42 and maxHeight >= 56) {
+    return {path: ready, width: 42, height: 56, temporary: false};
+  }
+  let source = joinPath(scriptRoot(), "logo.png");
+  if (not fileExists(source)) { return nil; }
+  let outcome = try(function() {
+    let picture = png.decode(readBytes(source));
+    let scale = min(maxWidth / picture.width, maxHeight / picture.height);
+    let width = max(1, int(picture.width * scale));
+    let height = max(1, int(picture.height * scale));
+    let scaled = image.resize(picture, width, height);
+    let flat = image.flatten(scaled, [15, 17, 21]);
+    let path = joinPath(tempDir(), "goon-logo-" + str(pid()) + ".bmp");
+    image.saveBmp(flat, path);
+    return {path: path, width: width, height: height, temporary: true};
+  });
+  if (not outcome.ok) { return nil; }
+  return outcome.value;
+}
+
 // ------------------------------------------------------------ install steps
 
 function addUserPath(dir) {
-  let ps = "$d=" + psQuote(dir) + "; $p=[Environment]::GetEnvironmentVariable('Path','User'); if(-not $p){$p=''}; $parts=@($p.Split(';') | Where-Object { $_ -and (($_ -eq $d) -or -not (((Split-Path $_ -Leaf) -ieq 'Goon') -and (Test-Path (Join-Path $_ 'goon.exe')))) }); if($parts -notcontains $d){ [Environment]::SetEnvironmentVariable('Path',(($parts + $d) -join ';'),'User') };" + broadcastEnv() + " 'ok'";
+  // Write HKCU\Environment directly: [Environment]::SetEnvironmentVariable does
+  // its own WM_SETTINGCHANGE broadcast with a long timeout, which froze the UI
+  // while this script was running. We broadcast ourselves with a short timeout.
+  let ps = "$d=" + psQuote(dir) + "; $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$true); if(-not $key){ $key=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment') }; $cur=$key.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); if($null -eq $cur){$cur=''}; $parts=@($cur.Split(';') | Where-Object { $_ -and (($_ -eq $d) -or -not (((Split-Path $_ -Leaf) -ieq 'Goon') -and (Test-Path (Join-Path $_ 'goon.exe')))) }); if($parts -notcontains $d){ $key.SetValue('Path',(($parts + $d) -join ';'),[Microsoft.Win32.RegistryValueKind]::ExpandString) }; $key.Close();" + broadcastEnv() + " 'ok'";
   let result = runPowerShell(ps);
   if (not result.ok) { error("PATH update failed: " + trim(result.stderr)); }
 }
@@ -115,41 +159,6 @@ function addPathShim(dir) {
   if (not fileExists(shimDir)) { return; }
   let shim = joinPath(shimDir, "goon.cmd");
   writeFile(shim, "@echo off\r\n\"" + joinPath(dir, "goon.exe") + "\" %*\r\n");
-}
-
-function createShortcuts(dir, machine, startMenu, desktop) {
-  if (not startMenu and not desktop) { return; }
-  let appData = "$env:APPDATA";
-  let desktopExpr = "[Environment]::GetFolderPath('Desktop')";
-  if (machine) {
-    appData = "$env:ProgramData";
-    desktopExpr = "Join-Path $env:PUBLIC 'Desktop'";
-  }
-
-  let ps = "$dir=" + psQuote(dir) + ";";
-  if (startMenu) {
-    ps += " $folder=Join-Path " + appData + " 'Microsoft\\Windows\\Start Menu\\Programs\\Goon';";
-    ps += " New-Item -ItemType Directory -Force -Path $folder | Out-Null;";
-    ps += " $w=New-Object -ComObject WScript.Shell;";
-    ps += " $s=$w.CreateShortcut((Join-Path $folder 'Goon (REPL).lnk')); $s.TargetPath=(Join-Path $dir 'goon.exe'); $s.WorkingDirectory=$dir; $s.Description='GOON REPL'; $s.Save();";
-    ps += " $s2=$w.CreateShortcut((Join-Path $folder 'Goon Folder.lnk')); $s2.TargetPath=$dir; $s2.Description='Open GOON folder'; $s2.Save();";
-    ps += " $s5=$w.CreateShortcut((Join-Path $folder 'GOON Setup.lnk')); $s5.TargetPath=(Join-Path $dir 'goon.exe'); $s5.Arguments='install.goon'; $s5.WorkingDirectory=$dir; $s5.Description='GOON graphical installer'; $s5.Save();";
-    if (fileExists(joinPath(dir, "goon-setup.exe"))) {
-      let uninstallArgs = "--uninstall";
-      if (machine) { uninstallArgs += " --machine"; }
-      uninstallArgs += " --dir \"" + dir + "\"";
-      ps += " $s3=$w.CreateShortcut((Join-Path $folder 'Uninstall Goon.lnk')); $s3.TargetPath=(Join-Path $dir 'goon-setup.exe'); $s3.Arguments=" + psQuote(uninstallArgs) + "; $s3.WorkingDirectory=$dir; $s3.Description='Uninstall GOON'; $s3.Save();";
-    }
-  }
-  if (desktop) {
-    ps += " $desktop=" + desktopExpr + ";";
-    ps += " $w2=New-Object -ComObject WScript.Shell;";
-    ps += " $s4=$w2.CreateShortcut((Join-Path $desktop 'Goon.lnk')); $s4.TargetPath=(Join-Path $dir 'goon.exe'); $s4.WorkingDirectory=$dir; $s4.Description='GOON language'; $s4.Save();";
-  }
-  ps += " 'ok'";
-
-  let result = runPowerShell(ps);
-  if (not result.ok) { error("shortcut creation failed: " + trim(result.stderr)); }
 }
 
 function copyGoonFolder(sourceDir, targetDir) {
@@ -225,111 +234,183 @@ function associateFiles(dir, machine, setupOverride) {
   return result.ok;
 }
 
-function installCore(dir, addPath, startMenu, desktop, machine, checkUpdates, associate, report, setupOverride) {
-  report("Preparing " + dir, 5);
-  mkdirAll(dir);
+// Builds the install steps once. The GUI runs them one per timer tick so the
+// window keeps repainting; headless mode runs them back to back.
+function installSteps(dir, addPath, machine, checkUpdates, associate, setupOverride, report) {
+  let state = {selfhost: 0, library: 0, updates: false, associated: false};
+  let steps = [];
 
-  report("Copying goon.exe", 15);
-  let targetExe = joinPath(dir, "goon.exe");
-  if (not samePath(exePath(), targetExe)) {
-    copyFile(exePath(), targetExe);
-  }
-  writeFile(joinPath(dir, "goon.cmd"), "@echo off\r\n\"%~dp0goon.exe\" %*\r\n");
+  push(steps, {label: "Preparing " + dir, percent: 5, action: function() {
+    mkdirAll(dir);
+  }});
+
+  push(steps, {label: "Copying goon.exe", percent: 12, action: function() {
+    let targetExe = joinPath(dir, "goon.exe");
+    if (not samePath(exePath(), targetExe)) {
+      copyFile(exePath(), targetExe);
+    }
+    writeFile(joinPath(dir, "goon.cmd"), "@echo off\r\n\"%~dp0goon.exe\" %*\r\n");
+  }});
 
   // Keep an uninstaller next to the app. The Rust bootstrap exports its own
   // path through GOON_SETUP; UAC may drop that variable, so the parent also
   // passes the path as an argument when it relaunches elevated.
-  let root = scriptRoot();
-  let setup = setupOverride;
-  if (setup == nil or setup == "" or not fileExists(setup)) {
-    setup = getEnv("GOON_SETUP");
-  }
-  if (setup == nil or setup == "" or not fileExists(setup)) {
-    setup = joinPath(root, "goon-setup.exe");
-  }
-  let setupTarget = joinPath(dir, "goon-setup.exe");
-  if (fileExists(setup) and not samePath(setup, setupTarget)) {
-    copyFile(setup, setupTarget);
-  }
-
-  report("Copying examples, selfhost and library sources", 40);
-  let examples = copyGoonFolder(joinPath(root, "examples"), joinPath(dir, "examples"));
-  let selfhost = copyGoonFolder(joinPath(root, "selfhost"), joinPath(dir, "selfhost"));
-  let library = copyGoonFolder(joinPath(root, "lib"), joinPath(dir, "lib"));
-  let readme = joinPath(root, "README.md");
-  let readmeTarget = joinPath(dir, "README.md");
-  if (fileExists(readme) and not samePath(readme, readmeTarget)) {
-    copyFile(readme, readmeTarget);
-  }
-  let script = scriptPath();
-  if (script != nil and fileExists(script)) {
-    let scriptTarget = joinPath(dir, "install.goon");
-    if (not samePath(script, scriptTarget)) {
-      copyFile(script, scriptTarget);
+  push(steps, {label: "Copying the setup tool", percent: 18, action: function() {
+    let setup = setupOverride;
+    if (setup == nil or setup == "" or not fileExists(setup)) {
+      setup = getEnv("GOON_SETUP");
     }
-  }
+    if (setup == nil or setup == "" or not fileExists(setup)) {
+      setup = joinPath(scriptRoot(), "goon-setup.exe");
+    }
+    let setupTarget = joinPath(dir, "goon-setup.exe");
+    if (fileExists(setup) and not samePath(setup, setupTarget)) {
+      copyFile(setup, setupTarget);
+    }
+  }});
 
-  let updateSource = joinPath(root, "update.goon");
-  if (not fileExists(updateSource)) {
-    updateSource = joinPath(joinPath(root, "installer"), "update.goon");
-  }
-  if (fileExists(updateSource)) {
-    copyFile(updateSource, joinPath(dir, "update.goon"));
-  }
+  push(steps, {label: "Copying selfhost and library sources", percent: 40, action: function() {
+    let root = scriptRoot();
+    state.selfhost = copyGoonFolder(joinPath(root, "selfhost"), joinPath(dir, "selfhost"));
+    state.library = copyGoonFolder(joinPath(root, "lib"), joinPath(dir, "lib"));
+    let readme = joinPath(root, "README.md");
+    let readmeTarget = joinPath(dir, "README.md");
+    if (fileExists(readme) and not samePath(readme, readmeTarget)) {
+      copyFile(readme, readmeTarget);
+    }
+    let logo = joinPath(root, "logo.png");
+    let logoTarget = joinPath(dir, "logo.png");
+    if (fileExists(logo) and not samePath(logo, logoTarget)) {
+      copyFile(logo, logoTarget);
+    }
+    let logoBmp = joinPath(root, "logo.bmp");
+    let logoBmpTarget = joinPath(dir, "logo.bmp");
+    if (fileExists(logoBmp) and not samePath(logoBmp, logoBmpTarget)) {
+      copyFile(logoBmp, logoBmpTarget);
+    }
+    let script = scriptPath();
+    if (script != nil and fileExists(script)) {
+      let scriptTarget = joinPath(dir, "install.goon");
+      if (not samePath(script, scriptTarget)) {
+        copyFile(script, scriptTarget);
+      }
+    }
+    let updateSource = joinPath(root, "update.goon");
+    if (not fileExists(updateSource)) {
+      updateSource = joinPath(joinPath(root, "installer"), "update.goon");
+    }
+    if (fileExists(updateSource)) {
+      copyFile(updateSource, joinPath(dir, "update.goon"));
+    }
+  }});
 
-  writeVersionFile(dir);
+  push(steps, {label: "Writing the version file", percent: 48, action: function() {
+    writeVersionFile(dir);
+  }});
 
   if (addPath) {
     if (machine) {
-      report("Adding GOON to the system PATH", 60);
-      addMachinePath(dir);
+      push(steps, {label: "Adding GOON to the system PATH", percent: 60, action: function() {
+        addMachinePath(dir);
+      }});
     } else {
-      report("Adding GOON to the user PATH", 60);
-      addUserPath(dir);
+      push(steps, {label: "Adding GOON to the user PATH", percent: 60, action: function() {
+        addUserPath(dir);
+      }});
     }
-    report("Adding the goon command shim", 70);
-    let shim = try(function() {
-      addPathShim(dir);
-      return true;
-    });
-    if (not shim.ok) {
-      report("Could not add the command shim (PATH was still updated).", 70);
-    }
-  }
-
-  if (startMenu or desktop) {
-    report("Creating shortcuts", 80);
-    createShortcuts(dir, machine, startMenu, desktop);
+    push(steps, {label: "Adding the goon command shim", percent: 70, action: function() {
+      let shim = try(function() {
+        addPathShim(dir);
+        return true;
+      });
+      if (not shim.ok) {
+        report("Could not add the command shim (PATH was still updated).", 70);
+      }
+    }});
   }
 
   if (checkUpdates) {
-    report("Scheduling the daily update check", 90);
-    let scheduled = try(function() {
-      return scheduleUpdateCheck(dir, setupOverride);
-    });
-    if (scheduled.ok and scheduled.value) {
-      report("Daily GitHub update check enabled.", 92);
-    } else {
-      report("Could not schedule the daily update check.", 92);
-    }
+    push(steps, {label: "Scheduling the daily update check", percent: 90, action: function() {
+      let scheduled = try(function() {
+        return scheduleUpdateCheck(dir, setupOverride);
+      });
+      state.updates = scheduled.ok and scheduled.value;
+      if (state.updates) {
+        report("Daily GitHub update check enabled.", 91);
+      } else {
+        report("Could not schedule the daily update check.", 91);
+      }
+    }});
   }
 
   if (associate) {
-    report("Associating .goon files with GOON", 94);
-    let associated = try(function() {
-      return associateFiles(dir, machine, setupOverride);
-    });
-    if (associated.ok and associated.value) {
-      report("Right-click a .goon file, then Open with -> GOON.", 95);
-    } else {
-      report("Could not register the .goon association.", 95);
-    }
+    push(steps, {label: "Associating .goon files with GOON", percent: 94, action: function() {
+      let associated = try(function() {
+        return associateFiles(dir, machine, setupOverride);
+      });
+      state.associated = associated.ok and associated.value;
+      if (state.associated) {
+        report("Right-click a .goon file, then Open with -> GOON.", 95);
+      } else {
+        report("Could not register the .goon association.", 95);
+      }
+    }});
   }
 
-  report("Done: " + str(examples) + " examples, " + str(selfhost) + " selfhost and " + str(library) + " library files installed.", 100);
+  push(steps, {label: "Finishing", percent: 100, action: function() {}});
+  return {steps: steps, state: state};
 }
 
-function relaunchElevated(dir, addPath, startMenu, desktop, checkUpdates, associate, setupOverride) {
+function installSummary(plan, dir, addPath) {
+  let summary = "GOON was installed in:\n" + dir;
+  if (addPath) {
+    summary += "\n\nOpen a NEW terminal window, then run: goon";
+  }
+  if (plan.state.associated) {
+    summary += "\n\n.goon files now open with GOON. Right-click one to use Open with.";
+  }
+  return summary;
+}
+
+// Synchronous install, used by --headless.
+function installCore(dir, addPath, machine, checkUpdates, associate, report, setupOverride) {
+  let plan = installSteps(dir, addPath, machine, checkUpdates, associate, setupOverride, report);
+  for step in plan.steps {
+    step.action();
+    report(step.label, step.percent);
+  }
+  report("Done: " + str(plan.state.selfhost) + " selfhost and " + str(plan.state.library) + " library files installed.", 100);
+  return plan.state;
+}
+
+// A step queue driven by the GUI timer: one step per tick keeps the window
+// responsive between the slow steps (PowerShell, shortcut COM, setup tool).
+function startJob(plan, report, complete) {
+  let job = {steps: plan.steps, state: plan.state, index: 0, failed: nil, report: report, complete: complete};
+  job.step = function() {
+    if (job.index >= len(job.steps)) {
+      job.complete(job.failed);
+      return false;
+    }
+    let step = job.steps[job.index];
+    job.index += 1;
+    let outcome = try(function() {
+      step.action();
+      return true;
+    });
+    if (not outcome.ok) {
+      job.failed = outcome.error;
+      job.report("Error: " + outcome.error, 100);
+      job.complete(outcome.error);
+      return false;
+    }
+    job.report(step.label, step.percent);
+    return true;
+  };
+  return job;
+}
+
+function relaunchElevated(dir, addPath, checkUpdates, setupOverride) {
   let script = absolutePath(normalizePath(scriptPath()));
   let setup = setupOverride;
   if (setup == nil or setup == "" or not fileExists(setup)) {
@@ -342,8 +423,8 @@ function relaunchElevated(dir, addPath, startMenu, desktop, checkUpdates, associ
   if (setup != nil and setup != "" and fileExists(setup)) {
     setupArg = "\"" + setup + "\"";
   }
-  let argLine = "\"" + script + "\" --elevated \"" + dir + "\" " + flag(addPath) + " " + flag(startMenu) + " " + flag(desktop) + " " + flag(checkUpdates) + " " + flag(associate) + " " + setupArg;
-  let ps = "$ErrorActionPreference='Stop'; Start-Process -Verb RunAs -Wait -FilePath " + psQuote(exePath()) + " -ArgumentList " + psQuote(argLine);
+  let argLine = "\"" + script + "\" --elevated \"" + dir + "\" " + flag(addPath) + " " + flag(checkUpdates) + " " + setupArg;
+  let ps = "$ErrorActionPreference='Stop'; Start-Process -Verb RunAs -Wait -WindowStyle Hidden -FilePath " + psQuote(exePath()) + " -ArgumentList " + psQuote(argLine);
   return runPowerShell(ps);
 }
 
@@ -358,74 +439,69 @@ function appendLog(log, message) {
   }
 }
 
-function performInstall(app, dirInput, pathBox, startBox, desktopBox, machineBox, updateBox, associateBox, progress, log, installButton, setupOverride) {
+// Starts an install and returns the timer-driven job (nil when the window is
+// closing or the request was rejected).
+function beginInstall(app, dirInput, pathBox, machineBox, updateBox, progress, log, installButton, setupOverride) {
   let dir = trim(uiGetText(dirInput));
   if (dir == "") {
     uiError("GOON Setup", "Choose an install folder first.");
-    return "failed";
+    return nil;
   }
 
   let addPath = uiChecked(pathBox);
-  let addStart = uiChecked(startBox);
-  let addDesktop = uiChecked(desktopBox);
   let machine = uiChecked(machineBox);
   let checkUpdates = uiChecked(updateBox);
-  let associate = uiChecked(associateBox);
 
   appendLog(log, "Using folder: " + dir);
 
   if (machine and not isAdmin()) {
     appendLog(log, "Requesting administrator rights...");
+    // Hide this window while the elevated copy runs: it opens its own window
+    // and this one would otherwise sit frozen behind it, showing two identical
+    // installers. The window is restored only when elevation is cancelled.
+    uiSetVisible(app, false);
     let launched = try(function() {
-      return relaunchElevated(dir, addPath, addStart, addDesktop, checkUpdates, associate, setupOverride);
+      return relaunchElevated(dir, addPath, checkUpdates, setupOverride);
     });
     if (not launched.ok or not launched.value.ok) {
+      uiSetVisible(app, true);
       let problem = "Could not start the administrator window.";
       if (launched.ok) { problem = trim(launched.value.stderr); }
       uiError("GOON Setup", problem);
       appendLog(log, "Elevation failed.");
-      return "failed";
+      return nil;
     }
     appendLog(log, "Complete the UAC prompt in the new window.");
     uiSetProgress(progress, 100);
     uiClose(app);
-    return "elevated";
+    return nil;
   }
 
   uiSetEnabled(installButton, false);
-  let outcome = try(function() {
-    installCore(dir, addPath, addStart, addDesktop, machine, checkUpdates, associate, function(message, percent) {
-      appendLog(log, message);
-      uiSetProgress(progress, percent);
-    }, setupOverride);
-    return true;
+  let report = function(message, percent) {
+    appendLog(log, message);
+    uiSetProgress(progress, percent);
+  };
+  let plan = installSteps(dir, addPath, machine, checkUpdates, true, setupOverride, report);
+  return startJob(plan, report, function(failure) {
+    if (failure == nil) {
+      appendLog(log, "Done: " + str(plan.state.selfhost) + " selfhost and " + str(plan.state.library) + " library files installed.");
+      appendLog(log, "Installation complete.");
+      uiSetText(installButton, "Installed");
+      uiMessage("GOON Setup", installSummary(plan, dir, addPath));
+    } else {
+      appendLog(log, "Error: " + failure);
+      uiError("GOON Setup", failure);
+      uiSetEnabled(installButton, true);
+    }
   });
-
-  if (outcome.ok) {
-    appendLog(log, "Installation complete.");
-    uiSetText(installButton, "Installed");
-    let summary = "GOON was installed in:\n" + dir;
-    if (addPath) {
-      summary += "\n\nOpen a NEW terminal window, then run: goon";
-    }
-    if (associate) {
-      summary += "\n\n.goon files now open with GOON. Right-click one to use Open with.";
-    }
-    uiMessage("GOON Setup", summary);
-    return "installed";
-  }
-
-  appendLog(log, "Error: " + outcome.error);
-  uiError("GOON Setup", outcome.error);
-  uiSetEnabled(installButton, true);
-  return "failed";
 }
 
 function runGui(argv) {
-  let elevated = len(argv) >= 7 and argv[0] == "--elevated";
+  let elevated = len(argv) >= 5 and argv[0] == "--elevated";
   let setupOverride = nil;
-  if (elevated and len(argv) >= 8 and argv[7] != "") {
-    setupOverride = argv[7];
+  if (elevated and len(argv) >= 5 and argv[4] != "") {
+    setupOverride = argv[4];
   }
 
   let app = uiWindowStyled("GOON Setup", 660, 600, {
@@ -445,9 +521,19 @@ function runGui(argv) {
     center: true
   });
 
-  let title = uiLabel(app, "Install GOON", 24, 18, 400, 34);
+  let logo = prepareLogo(44, 56);
+  let textX = 24;
+  if (logo != nil) {
+    let logoCanvas = uiCanvas(app, 24, 14, logo.width, logo.height);
+    uiDrawImage(logoCanvas, logo.path, 0, 0, logo.width, logo.height);
+    if (logo.temporary) {
+      removeFile(logo.path);
+    }
+    textX = 80;
+  }
+  let title = uiLabel(app, "Install GOON", textX, 18, 400, 34);
   uiSetFont(title, "Segoe UI", 16, true, false);
-  let subtitle = uiLabel(app, "A self-contained scripting engine for Windows.", 24, 52, 500, 20);
+  let subtitle = uiLabel(app, "A self-contained scripting engine for Windows.", textX, 52, 500, 20);
   uiStyle(subtitle, {foreground: "#9CA3AF"});
 
   let card = uiPanel(app, "", 16, 84, 628, 236);
@@ -463,15 +549,11 @@ function runGui(argv) {
   uiStyle(browseButton, {variant: "secondary"});
 
   let pathBox = uiCheckbox(app, "Add GOON to PATH", true, 34, 168, 270, 24);
-  let startBox = uiCheckbox(app, "Create Start Menu shortcuts", true, 34, 198, 290, 24);
-  let desktopBox = uiCheckbox(app, "Create Desktop shortcut", true, 34, 228, 260, 24);
   let machineBox = uiCheckbox(app, "Install for all users (admin)", false, 338, 168, 290, 24);
   let adminHint = uiLabel(app, "All-users mode asks for administrator rights.", 338, 198, 282, 30);
   uiStyle(adminHint, {foreground: "#9CA3AF"});
   let updateDefault = getEnv("GOON_NO_UPDATE_CHECK") != "1";
   let updateBox = uiCheckbox(app, "Check GitHub for updates daily", updateDefault, 338, 232, 290, 24);
-  let associateDefault = getEnv("GOON_NO_ASSOCIATE") != "1";
-  let associateBox = uiCheckbox(app, "Associate .goon files with GOON", associateDefault, 34, 258, 290, 24);
 
   let progress = uiProgress(app, 34, 334, 582, 12);
   uiStyle(progress, {accent: "#5B8CFF", background: "#0B0D10", radius: 6});
@@ -486,10 +568,7 @@ function runGui(argv) {
   if (elevated) {
     uiSetText(dirInput, argv[1]);
     uiSetChecked(pathBox, argv[2] == "1");
-    uiSetChecked(startBox, argv[3] == "1");
-    uiSetChecked(desktopBox, argv[4] == "1");
-    uiSetChecked(updateBox, argv[5] == "1");
-    uiSetChecked(associateBox, argv[6] == "1");
+    uiSetChecked(updateBox, argv[3] == "1");
     uiSetChecked(machineBox, true);
     uiSetEnabled(machineBox, false);
     uiSetText(pathBox, "Add GOON to the system PATH");
@@ -499,7 +578,19 @@ function runGui(argv) {
     appendLog(log, "Choose options, then click Install.");
   }
 
+  let job = nil;
   uiRun(app, function(ev) {
+    if (ev.type == "click" and ev.control == closeButton) {
+      uiClose(app);
+      return false;
+    }
+    if (ev.type == "timer" and job != nil) {
+      if (not job.step()) {
+        job = nil;
+        uiStopTimer(app, 7);
+      }
+      return true;
+    }
     if (ev.type != "click") { return true; }
 
     if (ev.control == machineBox) {
@@ -525,7 +616,10 @@ function runGui(argv) {
     }
 
     if (ev.control == installButton) {
-      performInstall(app, dirInput, pathBox, startBox, desktopBox, machineBox, updateBox, associateBox, progress, log, installButton, setupOverride);
+      job = beginInstall(app, dirInput, pathBox, machineBox, updateBox, progress, log, installButton, setupOverride);
+      if (job != nil) {
+        uiSetTimer(app, 7, 10);
+      }
       return true;
     }
 
@@ -544,12 +638,10 @@ function runHeadless(argv) {
   let target = defaultDir(false);
   if (len(argv) > 1) { target = argv[1]; }
   let addPath = contains(argv, "path");
-  let startMenu = contains(argv, "start");
-  let desktop = contains(argv, "desktop");
   let checkUpdates = contains(argv, "--update-check") or contains(argv, "update-check");
   let associate = contains(argv, "--associate");
   let outcome = try(function() {
-    installCore(target, addPath, startMenu, desktop, false, checkUpdates, associate, function(message, percent) {
+    installCore(target, addPath, false, checkUpdates, associate, function(message, percent) {
       print("[" + str(percent) + "%] " + message);
     }, nil);
     return true;

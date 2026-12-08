@@ -1,0 +1,648 @@
+// Package manager for GOON, driven by the `goon` command.
+//
+//   goon install ./mon-module          // install from a local folder
+//   goon pm install example            // install from a registry
+//   goon pm list                       // list installed packages
+//   goon pm remove example
+//
+// Inside a program:
+//
+//   let pm = import("pm");
+//   let mod = pm.use("mon-module");    // installs on first use if needed
+//
+// A module folder contains a manifest (module.json or package.json):
+//
+//   {
+//     "name": "mon-module",
+//     "version": "1.0.0",
+//     "entry": "main.goon",
+//     "description": "My module"
+//   }
+//
+// Packages are installed into the packages directory (see pm.path()).
+// Each package keeps its own version folder:
+//   <path>/<name>/<version>/main.goon
+
+let _fs = import("fs");
+let _paths = import("paths");
+let _json = import("json");
+let _shell = import("shell");
+let _process = import("process");
+
+const _CONFIG_NAME = "goon-pm.json";
+const _DEFAULT_REGISTRY = {
+  packages: {
+    example: {
+      version: "1.0.0",
+      description: "An example package",
+      files: {
+        "index.goon": "https://raw.githubusercontent.com/HYPE115/goon/main/lib/validation.goon",
+      },
+    },
+    semver: {
+      version: "1.0.0",
+      description: "Semantic versioning helpers",
+      files: {
+        "index.goon": "https://raw.githubusercontent.com/HYPE115/goon/main/lib/semver.goon",
+      },
+    },
+  },
+};
+
+// ------------------------------- paths ------------------------------------
+
+function _mkdirAll(path) {
+  if (_fs.exists(path)) { return; }
+  let parent = _paths.dirname(path);
+  if (parent != path and parent != nil and len(parent) > 0) {
+    _mkdirAll(parent);
+  }
+  _fs.mkdir(path);
+}
+
+function _configPath() {
+  let base = getEnv("APPDATA");
+  if (base == nil or len(base) == 0) {
+    base = cwd();
+  }
+  return _paths.joinPath([base, "Goon", _CONFIG_NAME]);
+}
+
+function _packagesDir() {
+  let outcome = try(function() {
+    return _json.parse(readFile(_configPath()));
+  });
+  if (not outcome.ok or outcome.value.path == nil) {
+    let base = getEnv("APPDATA");
+    if (base == nil or len(base) == 0) {
+      base = cwd();
+    }
+    return _paths.joinPath([base, "Goon", "packages"]);
+  }
+  return outcome.value.path;
+}
+
+function path() {
+  return _packagesDir();
+}
+
+function _packageDir(name, version) {
+  return _paths.joinPath([_packagesDir(), name, version]);
+}
+
+// ------------------------------- config -----------------------------------
+
+function config() {
+  let outcome = try(function() {
+    return _json.parse(readFile(_configPath()));
+  });
+  if (not outcome.ok) {
+    return {path: _packagesDir(), registries: []};
+  }
+  return outcome.value;
+}
+
+function setConfig(key, value) {
+  let current = config();
+  current[key] = value;
+  _mkdirAll(_paths.dirname(_configPath()));
+  _fs.write(_configPath(), _json.stringify(current));
+  return current;
+}
+
+function registries() {
+  let current = config();
+  if (current.registries == nil or len(current.registries) == 0) {
+    return [_DEFAULT_REGISTRY];
+  }
+  return current.registries;
+}
+
+function addRegistry(url) {
+  let current = config();
+  if (current.registries == nil) {
+    current.registries = [];
+  }
+  push(current.registries, url);
+  setConfig("registries", current.registries);
+  return current.registries;
+}
+
+// ------------------------------- registry ---------------------------------
+
+function _registryData(registry) {
+  if (type(registry) == "map") {
+    return registry;
+  }
+  if (startsWith(registry, "http") or startsWith(registry, "file")) {
+    let outcome = try(function() {
+      return _shell.output("curl", ["-sSL", registry]);
+    });
+    if (not outcome.ok) {
+      return nil;
+    }
+    let parsed = try(function() {
+      return _json.parse(outcome.value);
+    });
+    if (not parsed.ok) {
+      return nil;
+    }
+    return parsed.value;
+  }
+  let outcome = try(function() {
+    return readFile(registry);
+  });
+  if (not outcome.ok) {
+    return nil;
+  }
+  let parsed = try(function() {
+    return _json.parse(outcome.value);
+  });
+  if (not parsed.ok) {
+    return nil;
+  }
+  return parsed.value;
+}
+
+function _findPackage(name) {
+  for registry in registries() {
+    let data = _registryData(registry);
+    if (data != nil and data.packages != nil and has(data.packages, name)) {
+      return {registry: registry, package: data.packages[name]};
+    }
+  }
+  return nil;
+}
+
+// ------------------------------- local modules ----------------------------
+
+function _manifestName(folder) {
+  let candidates = ["module.json", "package.json"];
+  for name in candidates {
+    let candidate = _paths.joinPath([folder, name]);
+    if (_fs.exists(candidate)) {
+      return candidate;
+    }
+  }
+  return nil;
+}
+
+function _readManifest(folder) {
+  let manifestPath = _manifestName(folder);
+  if (manifestPath == nil) {
+    error("pm: no module.json or package.json found in '" + folder + "'");
+  }
+  let text = readFile(manifestPath);
+  let outcome = try(function() {
+    return _json.parse(text);
+  });
+  if (not outcome.ok) {
+    error("pm: invalid manifest '" + manifestPath + "': " + outcome.error);
+  }
+  return outcome.value;
+}
+
+// Installs a module from a local folder containing a manifest.
+// Returns the installation path.
+function installFromFolder(folder) {
+  if (folder == nil) {
+    error("pm: install requires a folder path");
+  }
+  let abs = folder;
+  // Strip a leading "./" from absolute Windows paths like "./C:/..."
+  if (startsWith(abs, "./") and len(abs) > 3 and abs[2] >= "A" and abs[2] <= "Z" and abs[3] == ":") {
+    abs = slice(abs, 2, len(abs));
+  }
+  if (startsWith(abs, ".\\") and len(abs) > 3 and abs[2] >= "A" and abs[2] <= "Z" and abs[3] == ":") {
+    abs = slice(abs, 2, len(abs));
+  }
+  if (not _paths.isAbsolute(abs)) {
+    abs = _paths.joinPath([cwd(), abs]);
+  }
+  // On Windows, convert backslashes to forward slashes so that readFile
+  // can open the file. readFile handles forward slashes on Windows.
+  if (_process.platform() == "windows") {
+    abs = replace(abs, "\\", "/");
+  }
+  // Read the manifest via readFile. abs uses forward slashes which
+  // readFile handles on Windows.
+  let manifestPath = abs + "/module.json";
+  let manifestOutcome = try(function() {
+    return readFile(manifestPath);
+  });
+  if (not manifestOutcome.ok) {
+    manifestPath = abs + "/package.json";
+    manifestOutcome = try(function() {
+      return readFile(manifestPath);
+    });
+    if (not manifestOutcome.ok) {
+      error("pm: '" + folder + "' is not a module directory (no module.json or package.json)");
+    }
+  }
+  let manifestText = manifestOutcome.value;
+  let manifestOutcome2 = try(function() {
+    return _json.parse(manifestText);
+  });
+  if (not manifestOutcome2.ok) {
+    error("pm: invalid manifest '" + manifestPath + "': " + manifestOutcome2.error);
+  }
+  let manifest = manifestOutcome2.value;
+  if (manifest.name == nil or len(manifest.name) == 0) {
+    error("pm: manifest must have a 'name' field");
+  }
+  if (manifest.version == nil or len(manifest.version) == 0) {
+    error("pm: manifest must have a 'version' field");
+  }
+  let name = manifest.name;
+  let version = manifest.version;
+  let entry = manifest.entry;
+  if (entry == nil or len(entry) == 0) {
+    entry = "index.goon";
+  }
+  let target = _packageDir(name, version);
+  _mkdirAll(target);
+  // Copy every file in the source folder (not sub-directories).
+  for item in _fs.list(abs) {
+    if (not item.isDir) {
+      let sourceFile = item.name;
+      if (not _paths.isAbsolute(sourceFile)) {
+        sourceFile = _paths.joinPath([abs, sourceFile]);
+      }
+      let sourceFileWin = sourceFile;
+      if (_process.platform() == "windows") {
+        sourceFileWin = replace(sourceFile, "/", "\\");
+      }
+      let lastSep = -1;
+      for i in range(0, len(sourceFileWin)) {
+        let ch = sourceFileWin[i];
+        if (ch == "/" or ch == "\\") {
+          lastSep = i;
+        }
+      }
+      let fileName = sourceFileWin;
+      if (lastSep >= 0) {
+        fileName = slice(sourceFileWin, lastSep + 1, len(sourceFileWin));
+      }
+      let destFile = _paths.joinPath([target, fileName]);
+      if (_process.platform() == "windows") {
+        destFile = replace(destFile, "/", "\\");
+      }
+      let content = readFile(sourceFileWin);
+      _fs.write(destFile, content);
+    }
+  }
+  // Keep a copy of the manifest so pm.use knows the entry point.
+  let manifestFileName = manifestPath;
+  let mLastSep = -1;
+  for i in range(0, len(manifestPath)) {
+    let ch = manifestPath[i];
+    if (ch == "/" or ch == "\\") {
+      mLastSep = i;
+    }
+  }
+  if (mLastSep >= 0) {
+    manifestFileName = slice(manifestPath, mLastSep + 1, len(manifestPath));
+  }
+  let manifestDest = _paths.joinPath([target, manifestFileName]);
+  if (_process.platform() == "windows") {
+    manifestDest = replace(manifestDest, "/", "\\");
+  }
+  _fs.write(manifestDest, manifestText);
+  return target;
+}
+
+// ------------------------------- public -----------------------------------
+
+function list() {
+  let result = [];
+  let root = _packagesDir();
+  if (not _fs.exists(root)) {
+    return result;
+  }
+  for entry in _fs.list(root) {
+    if (not entry.isDir) {
+      continue;
+    }
+    let versions = [];
+    let nameDir = _paths.joinPath([root, entry.name]);
+    for verEntry in _fs.list(nameDir) {
+      push(versions, verEntry.name);
+    }
+    push(result, {name: entry.name, versions: versions});
+  }
+  return result;
+}
+
+function installed(name) {
+  let root = _packagesDir();
+  if (not _fs.exists(root)) {
+    return [];
+  }
+  let nameDir = _paths.joinPath([root, name]);
+  if (not _fs.exists(nameDir)) {
+    return [];
+  }
+  let versions = [];
+  for entry in _fs.list(nameDir) {
+    push(versions, entry.name);
+  }
+  return versions;
+}
+
+function info(name) {
+  let found = _findPackage(name);
+  if (found == nil) {
+    error("pm: package '" + name + "' is not in any registry");
+  }
+  return {registry: found.registry, package: found.package};
+}
+
+function search(query) {
+  if (query == nil) {
+    query = "";
+  }
+  let results = [];
+  for registry in registries() {
+    let data = _registryData(registry);
+    if (data == nil or data.packages == nil) {
+      continue;
+    }
+    for name in keys(data.packages) {
+      if (len(query) == 0 or contains(lower(name), lower(query))) {
+        let pkg = data.packages[name];
+        push(results, {registry: registry, name: name, package: pkg});
+      }
+    }
+  }
+  return results;
+}
+
+// -------------------------------- CLI entry -------------------------------
+
+function _printHelp() {
+  print("GOON package manager");
+  print("  usage: goon install <folder>");
+  print("         goon pm install <name> [version]");
+  print("         goon pm list");
+  print("         goon pm remove <name> [version]");
+  print("         goon pm update <name>");
+  print("         goon pm info <name>");
+  print("         goon pm search [query]");
+  print("         goon pm path <name> [version]");
+  print("         goon pm registry <url>");
+  print("         goon pm config");
+}
+
+// When run as `goon install <folder>` or `goon pm <command> [args...]`,
+// args() holds the command and its arguments.
+function _cli() {
+  let argv = args();
+  if (len(argv) == 0) {
+    _printHelp();
+    return;
+  }
+  let first = argv[0];
+  let rest = slice(argv, 1, len(argv));
+  let _folderCommands = ["install", "remove", "update", "list", "info", "search", "path", "registry", "config"];
+  let _isFolderCommand = false;
+  for _c in _folderCommands {
+    if (_c == first) {
+      _isFolderCommand = true;
+      break;
+    }
+  }
+  if (not _isFolderCommand) {
+    let folder = getEnv("GOON_PM_FOLDER");
+    if (folder == nil or len(folder) == 0) {
+      folder = first;
+    }
+    let target = installFromFolder(folder);
+    print("installed: " + target);
+    return;
+  }
+
+  if (first == "install") {
+    if (len(rest) == 0) {
+      error("pm: install requires a package name");
+    }
+    let version = nil;
+    if (len(rest) > 1) { version = rest[1]; }
+    let target = install(rest[0], version);
+    print("installed: " + target);
+  } else if (first == "remove") {
+    if (len(rest) == 0) {
+      error("pm: remove requires a package name");
+    }
+    let version = nil;
+    if (len(rest) > 1) { version = rest[1]; }
+    let removed = remove(rest[0], version);
+    for item in removed {
+      print("removed: " + item.name + "@" + item.version);
+    }
+  } else if (first == "update") {
+    if (len(rest) == 0) {
+      error("pm: update requires a package name");
+    }
+    let target = update(rest[0]);
+    print("updated: " + target);
+  } else if (first == "list") {
+    let packages = list();
+    if (len(packages) == 0) {
+      print("(no packages installed)");
+    } else {
+      for item in packages {
+        print(item.name + "@" + join(item.versions, ", "));
+      }
+    }
+  } else if (first == "info") {
+    if (len(rest) == 0) {
+      error("pm: info requires a package name");
+    }
+    let info = info(rest[0]);
+    print("package: " + rest[0]);
+    print("registry: " + info.registry);
+    print("version: " + str(info.package.version));
+    print("description: " + str(info.package.description));
+    print("files:");
+    if (info.package.files != nil) {
+      for file in keys(info.package.files) {
+        print("  " + file + " => " + info.package.files[file]);
+      }
+    }
+  } else if (first == "search") {
+    let query = "";
+    if (len(rest) > 0) { query = rest[0]; }
+    print("search: " + query);
+    for result in search(query) {
+      print("  " + result.name + "@" + str(result.package.version) + " - " + str(result.package.description));
+    }
+  } else if (first == "path") {
+    if (len(rest) == 0) {
+      error("pm: path requires a package name");
+    }
+    let version = nil;
+    if (len(rest) > 1) { version = rest[1]; }
+    print(pathFor(rest[0], version));
+  } else if (first == "registry") {
+    if (len(rest) == 0) {
+      error("pm: registry requires a URL");
+    }
+    let list = addRegistry(rest[0]);
+    print("registries:");
+    for url in list {
+      print("  " + url);
+    }
+  } else if (first == "config") {
+    print("config: " + _json.stringify(config()));
+  } else {
+    error("pm: unknown command '" + first + "'");
+  }
+}
+
+// Only run the CLI when pm.goon is the entry point, not when it is imported.
+let _me = scriptPath();
+if (_me != nil and endsWith(_me, "pm.goon")) {
+  _cli();
+}
+
+// ------------------------------- registry installs --------------------------
+
+function _download(url, destination) {
+  if (startsWith(url, "file")) {
+    let local = slice(url, 7, len(url));
+    if (startsWith(local, "/") and len(local) > 2 and ((local[1] >= "a" and local[1] <= "z") or (local[1] >= "A" and local[1] <= "Z"))) {
+      local = slice(local, 1, len(local));
+    }
+    let text = readFile(local);
+    _fs.write(destination, text);
+    return;
+  }
+  let outcome = try(function() {
+    return _shell.output("curl", ["-sSL", url, "-o", destination]);
+  });
+  if (not outcome.ok) {
+    error("pm: cannot download '" + url + "': " + outcome.stderr);
+  }
+}
+
+function install(name, version) {
+  let found = _findPackage(name);
+  if (found == nil) {
+    error("pm: package '" + name + "' is not in any registry");
+  }
+  let pkg = found.package;
+  if (version == nil) {
+    version = pkg.version;
+  }
+  if (pkg.version != nil and pkg.version != version) {
+    error("pm: package '" + name + "' version '" + str(version) + "' is not available (registry has '" + str(pkg.version) + "')");
+  }
+  let target = _packageDir(name, version);
+  _mkdirAll(target);
+  if (pkg.files == nil) {
+    error("pm: package '" + name + "' has no files");
+  }
+  for file in keys(pkg.files) {
+    let url = pkg.files[file];
+    let dest = _paths.joinPath([target, file]);
+    _mkdirAll(_paths.dirname(dest));
+    _download(url, dest);
+  }
+  return target;
+}
+
+function remove(name, version) {
+  let root = _packagesDir();
+  let removed = [];
+  if (version != nil) {
+    let target = _packageDir(name, version);
+    if (_fs.exists(target)) {
+      _fs.remove(target);
+      push(removed, {name: name, version: version});
+    }
+  } else {
+    let nameDir = _paths.joinPath([root, name]);
+    if (_fs.exists(nameDir)) {
+      for verEntry in _fs.list(nameDir) {
+        let ver = verEntry.name;
+        let target = _paths.joinPath([nameDir, ver]);
+        _fs.remove(target);
+        push(removed, {name: name, version: ver});
+      }
+      _fs.remove(nameDir);
+    }
+  }
+  return removed;
+}
+
+function update(name) {
+  let found = _findPackage(name);
+  if (found == nil) {
+    error("pm: package '" + name + "' is not in any registry");
+  }
+  let installedVersions = installed(name);
+  if (len(installedVersions) == 0) {
+    return install(name, nil);
+  }
+  return install(name, found.package.version);
+}
+
+function pathFor(name, version) {
+  if (version == nil) {
+    let versions = installed(name);
+    if (len(versions) == 0) {
+      error("pm: package '" + name + "' is not installed");
+    }
+    version = versions[len(versions) - 1];
+  }
+  let target = _packageDir(name, version);
+  if (not _fs.exists(target)) {
+    error("pm: package '" + name + "' version '" + str(version) + "' is not installed");
+  }
+  return target;
+}
+
+function use(name, version, entry) {
+  if (version == nil) {
+    let versions = installed(name);
+    if (len(versions) > 0) {
+      version = versions[len(versions) - 1];
+    } else {
+      error("pm: package '" + name + "' is not installed");
+    }
+  }
+  let target = pathFor(name, version);
+  let actualEntry = entry;
+  if (actualEntry == nil) {
+    let info = localInfo(name, version);
+    if (info != nil and info.entry != nil) {
+      actualEntry = info.entry;
+    } else {
+      actualEntry = "index.goon";
+    }
+  }
+  return import(_paths.joinPath([target, actualEntry]));
+}
+
+function localInfo(name, version) {
+  if (version == nil) {
+    let versions = installed(name);
+    if (len(versions) == 0) {
+      return nil;
+    }
+    version = versions[len(versions) - 1];
+  }
+  let target = _packageDir(name, version);
+  let manifestPath = _manifestName(target);
+  if (manifestPath == nil) {
+    return nil;
+  }
+  let text = readFile(manifestPath);
+  let outcome = try(function() {
+    return _json.parse(text);
+  });
+  if (not outcome.ok) {
+    return nil;
+  }
+  return outcome.value;
+}

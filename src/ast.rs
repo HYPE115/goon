@@ -34,13 +34,25 @@ pub enum LogicalOp {
     Or,
 }
 
+/// A statically resolved variable: `depth` environments up the chain, then
+/// `slot` in that environment's binding list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Local {
+    pub depth: u32,
+    pub slot: u32,
+}
+
 #[derive(Clone, Debug)]
 pub enum Expr {
     Number(f64, Span),
     String(String, Span),
     Bool(bool, Span),
     Nil(Span),
-    Ident(String, Span),
+    Ident {
+        name: String,
+        local: Option<Local>,
+        span: Span,
+    },
     List(Vec<Expr>, Span),
     Map(Vec<(String, Expr)>, Span),
     Function {
@@ -85,7 +97,7 @@ impl Expr {
             | Expr::String(_, span)
             | Expr::Bool(_, span)
             | Expr::Nil(span)
-            | Expr::Ident(_, span)
+            | Expr::Ident { span, .. }
             | Expr::List(_, span)
             | Expr::Map(_, span)
             | Expr::Function { span, .. }

@@ -28,8 +28,12 @@ pub struct Interpreter {
     /// Modules currently being imported, used to detect cycles.
     pub loading_modules: Vec<String>,
     rng_state: u64,
-    depth: usize,
-    max_depth: usize,
+    pub(crate) depth: usize,
+    pub(crate) max_depth: usize,
+    /// Byte ceiling for process memory (0 = unlimited).
+    pub memory_limit: u64,
+    /// Statements/instructions left before the next memory check.
+    pub memory_countdown: u32,
 }
 
 impl Interpreter {
@@ -46,12 +50,32 @@ impl Interpreter {
             rng_state: seed(),
             depth: 0,
             max_depth: 3000,
+            memory_limit: crate::memory::DEFAULT_LIMIT,
+            memory_countdown: 0,
         }
     }
 
     pub fn run(&mut self, program: &[Stmt]) -> Result<(), GoonError> {
         let globals = self.globals.clone();
         self.run_in(program, &globals)
+    }
+
+    /// Runs a resolved top-level program, preferring the bytecode VM.
+    pub fn run_compiled(&mut self, program: &[Stmt]) -> Result<(), GoonError> {
+        let globals = self.globals.clone();
+        self.run_in_vm(program, &globals)
+    }
+
+    /// Runs a resolved program in `env` through the VM when it compiles, and
+    /// falls back to the tree-walker otherwise.
+    pub fn run_in_vm(&mut self, program: &[Stmt], env: &Env) -> Result<(), GoonError> {
+        match crate::vm::compile(program) {
+            Some(chunk) => {
+                crate::vm::run(self, chunk, env.clone(), true)?;
+                Ok(())
+            }
+            None => self.run_in(program, env),
+        }
     }
 
     /// Execute a program in a specific environment. Used by `import` to run a
@@ -106,6 +130,15 @@ impl Interpreter {
         let has_function_decl = stmts
             .iter()
             .any(|stmt| matches!(stmt, Stmt::FunctionDecl { .. }));
+        self.exec_block_with(stmts, env, has_function_decl)
+    }
+
+    fn exec_block_with(
+        &mut self,
+        stmts: &[Stmt],
+        env: &Env,
+        has_function_decl: bool,
+    ) -> Result<Flow, GoonError> {
         if has_function_decl {
             for stmt in stmts {
                 if let Stmt::FunctionDecl {
@@ -122,6 +155,16 @@ impl Interpreter {
             if has_function_decl && matches!(stmt, Stmt::FunctionDecl { .. }) {
                 continue;
             }
+            if self.memory_limit != 0 {
+                if self.memory_countdown == 0 {
+                    self.memory_countdown = 4096;
+                    if let Some(message) = crate::memory::check_against(self.memory_limit) {
+                        return Err(GoonError::runtime(message, Some(stmt.span())));
+                    }
+                } else {
+                    self.memory_countdown -= 1;
+                }
+            }
             match self.exec_stmt(stmt, env)? {
                 Flow::Normal => {}
                 flow => return Ok(flow),
@@ -137,11 +180,17 @@ impl Interpreter {
         body: &Block,
         env: &Env,
     ) -> Value {
+        let has_function_decl = body
+            .stmts
+            .iter()
+            .any(|stmt| matches!(stmt, Stmt::FunctionDecl { .. }));
         Value::Function(Rc::new(GoonFunction {
             name,
             params: params.to_vec(),
             body: body.clone(),
             closure: env.clone(),
+            has_function_decl,
+            chunk: None,
         }))
     }
 
@@ -330,24 +379,67 @@ impl Interpreter {
         env: &Env,
     ) -> Result<(), GoonError> {
         match target {
-            Expr::Ident(name, name_span) => {
-                let (old, mutable) = env.get_slot(name).ok_or_else(|| {
-                    let mut err = GoonError::runtime(
-                        format!("undefined variable '{}'", name),
-                        Some(*name_span),
-                    );
-                    if let Some(suggestion) = suggest_name(name, env) {
-                        err = err.with_hint(format!("did you mean '{}'?", suggestion));
-                    } else {
-                        err = err.with_hint(
-                            "define it with 'let name = ...;' before using it, or check the spelling",
+            Expr::Ident {
+                name,
+                local,
+                span: name_span,
+            } => {
+                let mut resolved = None;
+                if let Some(local) = local {
+                    resolved = env.get_slot_local(local.depth, local.slot, name);
+                }
+                let fast = resolved.is_some();
+                let (old, mutable) = match resolved {
+                    Some(pair) => pair,
+                    None => env.get_slot(name).ok_or_else(|| {
+                        let mut err = GoonError::runtime(
+                            format!("undefined variable '{}'", name),
+                            Some(*name_span),
                         );
-                    }
-                    err
-                })?;
+                        if let Some(suggestion) = suggest_name(name, env) {
+                            err = err.with_hint(format!("did you mean '{}'?", suggestion));
+                        } else {
+                            err = err.with_hint(
+                                "define it with 'let name = ...;' before using it, or check the spelling",
+                            );
+                        }
+                        err
+                    })?,
+                };
                 let mut value = self.eval(rhs, env)?;
                 if let Some(op) = op {
-                    value = apply_binary(op, &old, &value, span)?;
+                    // `text += suffix` in a loop: when the slot still holds the
+                    // value we just read, drop our clone and append inside the
+                    // slot. The string is then uniquely owned and grows in
+                    // place instead of being copied every iteration.
+                    if op == BinaryOp::Add && fast && mutable {
+                        if let (Value::String(_), Value::String(suffix)) = (&old, &value) {
+                            if let Some(local) = local {
+                                if env.same_string_local(local.depth, local.slot, name, &old) {
+                                    let suffix_text = suffix.clone();
+                                    drop(old);
+                                    env.append_string_local(
+                                        local.depth,
+                                        local.slot,
+                                        name,
+                                        &suffix_text,
+                                    )
+                                    .map_err(|error| match error {
+                                        SetError::Immutable => GoonError::runtime(
+                                            format!("cannot assign to constant '{}'", name),
+                                            Some(*name_span),
+                                        ),
+                                        SetError::Undefined => GoonError::runtime(
+                                            format!("undefined variable '{}'", name),
+                                            Some(*name_span),
+                                        ),
+                                    })?;
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                    value = apply_binary(op, old, value, span)?;
                 }
                 if !mutable {
                     return Err(GoonError::runtime(
@@ -355,7 +447,15 @@ impl Interpreter {
                         Some(*name_span),
                     ));
                 }
-                env.set(name, value).map_err(|error| match error {
+                let written = if fast {
+                    match local {
+                        Some(local) => env.set_local(local.depth, local.slot, name, value),
+                        None => env.set(name, value),
+                    }
+                } else {
+                    env.set(name, value)
+                };
+                written.map_err(|error| match error {
                     SetError::Undefined => {
                         let mut err = GoonError::runtime(
                             format!("undefined variable '{}'", name),
@@ -384,7 +484,7 @@ impl Interpreter {
                 let mut value = self.eval(rhs, env)?;
                 if let Some(op) = op {
                     let old = self.read_index(&object, &index, *index_span)?;
-                    value = apply_binary(op, &old, &value, span)?;
+                    value = apply_binary(op, old, value, span)?;
                 }
                 self.write_index(&object, &index, value, *index_span)
             }
@@ -401,18 +501,27 @@ impl Interpreter {
             Expr::String(value, _) => Ok(Value::string(value.clone())),
             Expr::Bool(value, _) => Ok(Value::Bool(*value)),
             Expr::Nil(_) => Ok(Value::Nil),
-            Expr::Ident(name, span) => env.get(name).ok_or_else(|| {
-                let mut err =
-                    GoonError::runtime(format!("undefined variable '{}'", name), Some(*span));
-                if let Some(suggestion) = suggest_name(name, env) {
-                    err = err.with_hint(format!("did you mean '{}'?", suggestion));
-                } else {
-                    err = err.with_hint(
-                        "define it with 'let name = ...;' before using it, or check the spelling",
-                    );
+            Expr::Ident { name, local, span } => {
+                if let Some(local) = local {
+                    if let Some(value) = env.get_local(local.depth, local.slot, name) {
+                        return Ok(value);
+                    }
                 }
-                err
-            }),
+                env.get(name).ok_or_else(|| {
+                    let mut err = GoonError::runtime(
+                        format!("undefined variable '{}'", name),
+                        Some(*span),
+                    );
+                    if let Some(suggestion) = suggest_name(name, env) {
+                        err = err.with_hint(format!("did you mean '{}'?", suggestion));
+                    } else {
+                        err = err.with_hint(
+                            "define it with 'let name = ...;' before using it, or check the spelling",
+                        );
+                    }
+                    err
+                })
+            }
             Expr::List(elements, _) => {
                 let mut values = Vec::with_capacity(elements.len());
                 for element in elements {
@@ -481,7 +590,7 @@ impl Interpreter {
             } => {
                 let left = self.eval(left, env)?;
                 let right = self.eval(right, env)?;
-                apply_binary(*op, &left, &right, *span)
+                apply_binary(*op, left, right, *span)
             }
             Expr::Call { callee, args, span } => {
                 let callee = self.eval(callee, env)?;
@@ -514,6 +623,36 @@ impl Interpreter {
                 builtins::call(self, &native, args, span).map_err(|error| error.with_span(span))
             }
             Value::Function(function) => self.call_function(&function, args, span),
+            Value::Jit(function) => {
+                let mut numbers = Vec::with_capacity(args.len());
+                for argument in &args {
+                    match argument {
+                        Value::Number(number) => numbers.push(*number),
+                        other => {
+                            return Err(GoonError::runtime(
+                                format!(
+                                    "native function '{}' expects numbers, got {}",
+                                    function.name,
+                                    type_name(other)
+                                ),
+                                Some(span),
+                            ))
+                        }
+                    }
+                }
+                if numbers.len() != function.arity {
+                    return Err(GoonError::runtime(
+                        format!(
+                            "function '{}' expects {} argument(s), got {}",
+                            function.name,
+                            function.arity,
+                            numbers.len()
+                        ),
+                        Some(span),
+                    ));
+                }
+                Ok(Value::Number(function.invoke(&numbers)))
+            }
             other => Err(GoonError::runtime(
                 format!("{} is not callable", type_name(&other)),
                 Some(span),
@@ -551,14 +690,17 @@ impl Interpreter {
 
         self.depth += 1;
         let result = (|| {
-            let env = Env::child(&function.closure);
+            let env = Env::child_with_capacity(&function.closure, function.params.len() + 1);
             if let Some(name) = &function.name {
                 env.define(name.clone(), Value::Function(function.clone()), false);
             }
             for (param, value) in function.params.iter().zip(args) {
                 env.define(param.clone(), value, true);
             }
-            match self.exec_block(&function.body.stmts, &env)? {
+            if let Some(chunk) = &function.chunk {
+                return crate::vm::run(self, chunk.clone(), env, false);
+            }
+            match self.exec_block_with(&function.body.stmts, &env, function.has_function_decl)? {
                 Flow::Normal => Ok(Value::Nil),
                 Flow::Return(value, _) => Ok(value),
                 Flow::Break(span) => Err(GoonError::runtime(
@@ -575,7 +717,7 @@ impl Interpreter {
         result.map_err(|err| err.push_frame(format!("function '{}'", name), span))
     }
 
-    fn read_index(&self, object: &Value, index: &Value, span: Span) -> Result<Value, GoonError> {
+    pub(crate) fn read_index(&self, object: &Value, index: &Value, span: Span) -> Result<Value, GoonError> {
         match object {
             Value::List(list) => {
                 let position = integer_index(index, span, "list index")?;
@@ -628,7 +770,7 @@ impl Interpreter {
         }
     }
 
-    fn write_index(
+    pub(crate) fn write_index(
         &self,
         object: &Value,
         index: &Value,
@@ -713,24 +855,35 @@ fn normalize_index(len: usize, index: i64) -> Option<usize> {
 
 pub fn apply_binary(
     op: BinaryOp,
-    left: &Value,
-    right: &Value,
+    left: Value,
+    right: Value,
     span: Span,
 ) -> Result<Value, GoonError> {
     match op {
         BinaryOp::Add => match (left, right) {
             (Value::Number(a), Value::Number(b)) => Ok(Value::Number(a + b)),
-            (Value::String(_), _) | (_, Value::String(_)) => Ok(Value::string(format!(
-                "{}{}",
-                format_value(left),
-                format_value(right)
-            ))),
-            _ => Err(binary_error("+", left, right, span)),
+            (Value::String(mut text), Value::String(other)) => {
+                // Append in place when this string is not shared, so chained
+                // concatenation is amortized O(1) per piece instead of O(n).
+                Rc::make_mut(&mut text).push_str(&other);
+                Ok(Value::String(text))
+            }
+            (Value::String(mut text), other) => {
+                let formatted = format_value(&other);
+                Rc::make_mut(&mut text).push_str(&formatted);
+                Ok(Value::String(text))
+            }
+            (other, Value::String(text)) => {
+                let mut result = format_value(&other);
+                result.push_str(&text);
+                Ok(Value::string(result))
+            }
+            (left, right) => Err(binary_error("+", &left, &right, span)),
         },
         BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
             let (a, b) = match (left, right) {
-                (Value::Number(a), Value::Number(b)) => (*a, *b),
-                _ => return Err(binary_error(op_symbol(op), left, right, span)),
+                (Value::Number(a), Value::Number(b)) => (a, b),
+                (left, right) => return Err(binary_error(op_symbol(op), &left, &right, span)),
             };
             match op {
                 BinaryOp::Sub => Ok(Value::Number(a - b)),
@@ -754,15 +907,15 @@ pub fn apply_binary(
                 _ => unreachable!(),
             }
         }
-        BinaryOp::Eq => Ok(Value::Bool(deep_equal(left, right))),
-        BinaryOp::Ne => Ok(Value::Bool(!deep_equal(left, right))),
+        BinaryOp::Eq => Ok(Value::Bool(deep_equal(&left, &right))),
+        BinaryOp::Ne => Ok(Value::Bool(!deep_equal(&left, &right))),
         BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-            let numbers = matches!((left, right), (Value::Number(_), Value::Number(_)));
-            let strings = matches!((left, right), (Value::String(_), Value::String(_)));
+            let numbers = matches!((&left, &right), (Value::Number(_), Value::Number(_)));
+            let strings = matches!((&left, &right), (Value::String(_), Value::String(_)));
             if !numbers && !strings {
-                return Err(binary_error(op_symbol(op), left, right, span));
+                return Err(binary_error(op_symbol(op), &left, &right, span));
             }
-            let result = match (left, right) {
+            let result = match (&left, &right) {
                 (Value::Number(a), Value::Number(b)) => match op {
                     BinaryOp::Lt => a < b,
                     BinaryOp::Le => a <= b,
@@ -822,7 +975,7 @@ fn op_symbol(op: BinaryOp) -> &'static str {
     }
 }
 
-fn suggest_name(name: &str, env: &Env) -> Option<String> {
+pub(crate) fn suggest_name(name: &str, env: &Env) -> Option<String> {
     let needle = name.to_ascii_lowercase();
     let mut best: Option<(usize, String)> = None;
     for candidate in env.visible_names() {

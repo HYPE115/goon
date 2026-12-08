@@ -101,6 +101,7 @@ pub enum NativeKind {
     Exec,
     JsonParse,
     JsonStringify,
+    NativeCompile,
     HttpRequest,
     HttpListen,
     HttpAccept,
@@ -297,6 +298,7 @@ pub fn install(globals: &Env) {
     define(&["exec", "runCommand"], NativeKind::Exec);
     define(&["jsonParse"], NativeKind::JsonParse);
     define(&["jsonStringify"], NativeKind::JsonStringify);
+    define(&["nativeCompile", "jit"], NativeKind::NativeCompile);
     define(&["httpRequest", "fetch"], NativeKind::HttpRequest);
     define(&["httpListen"], NativeKind::HttpListen);
     define(&["httpAccept"], NativeKind::HttpAccept);
@@ -633,7 +635,7 @@ pub fn call(
             let mut values = list.borrow().clone();
             let comparator = args.get(1).cloned();
             if let Some(comparator) = &comparator {
-                if !matches!(comparator, Value::Function(_) | Value::Native(_)) {
+                if !matches!(comparator, Value::Function(_) | Value::Native(_) | Value::Jit(_)) {
                     return Err(expected(name, "a function as comparator", comparator));
                 }
             }
@@ -1056,7 +1058,7 @@ pub fn call(
         Try => {
             exact(name, &args, 1)?;
             let callee = args[0].clone();
-            if !matches!(callee, Value::Function(_) | Value::Native(_)) {
+            if !matches!(callee, Value::Function(_) | Value::Native(_) | Value::Jit(_)) {
                 return Err(expected(name, "a function", &callee));
             }
             match interp.call_value(callee, Vec::new(), span) {
@@ -1287,8 +1289,17 @@ pub fn call(
             } else {
                 Vec::new()
             };
-            let output = std::process::Command::new(&command)
-                .args(&cmd_args)
+            let mut child = std::process::Command::new(&command);
+            child.args(&cmd_args);
+            #[cfg(windows)]
+            {
+                // stdout/stderr are piped, so the child never needs a console
+                // window; without this, GUI apps flash a cmd window per call.
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                child.creation_flags(CREATE_NO_WINDOW);
+            }
+            let output = child
                 .output()
                 .map_err(|e| error(format!("cannot execute '{}': {}", command, e)))?;
             let mut map = crate::value::MapData::new();
@@ -1326,6 +1337,17 @@ pub fn call(
                 false
             };
             Ok(Value::string(json_stringify(&args[0], pretty)))
+        }
+        NativeCompile => {
+            exact(name, &args, 1)?;
+            match &args[0] {
+                Value::Function(function) => {
+                    let compiled = crate::native::compile(function)
+                        .map_err(|message| error(format!("'{}': {}", name, message)))?;
+                    Ok(Value::Jit(Rc::new(compiled)))
+                }
+                other => Err(expected(name, "a function", other)),
+            }
         }
         HttpRequest => {
             if args.is_empty() || args.len() > 2 {
@@ -1650,7 +1672,7 @@ pub fn call(
             exact(name, &args, 2)?;
             let hwnd = ui_handle(name, &args, 0)?;
             let callback = args[1].clone();
-            if !matches!(callback, Value::Function(_) | Value::Native(_)) {
+            if !matches!(callback, Value::Function(_) | Value::Native(_) | Value::Jit(_)) {
                 return Err(expected(name, "a function", &callback));
             }
             if !crate::ui::is_window(hwnd) {
@@ -1719,12 +1741,13 @@ pub fn call(
                     problem
                 ))
             })?;
-            let program = crate::parser::parse_source(&source).map_err(|error| {
+            let mut program = crate::parser::parse_source(&source).map_err(|error| {
                 error.with_hint(format!("while importing '{}'", path.display()))
             })?;
+            crate::resolver::Resolver::resolve_module(&mut program, interp.globals.visible_names());
             interp.loading_modules.push(key.clone());
             let module_env = Env::child(&interp.globals);
-            let result = interp.run_in(&program, &module_env);
+            let result = interp.run_in_vm(&program, &module_env);
             interp.loading_modules.pop();
             result?;
 
@@ -2986,6 +3009,7 @@ fn write_json(value: &Value, pretty: bool, depth: usize, out: &mut String) {
             out,
         ),
         Value::Native(n) => write_json_string(&format!("<native {}>", n.name), out),
+        Value::Jit(f) => write_json_string(&format!("<jit {}>", f.name), out),
         Value::Canvas(c) => {
             let c = c.borrow();
             write_json_string(&format!("<canvas {}x{}>", c.width, c.height), out);

@@ -186,6 +186,37 @@ function script(source) {
   return tag("script", {src: source}, "");
 }
 
+// An <audio> player. `sources` is a URL or a list of URLs or
+// {src, type} maps; `options` holds extra attributes (loop, autoplay,
+// muted, preload, id, class...). Controls are on unless options.controls is
+// set to false. Browsers block autoplay with sound until the user interacts
+// with the page, so pair autoplay with muted or a play button.
+function audio(sources, options) {
+  let attributes = {};
+  if (options != nil) {
+    for key in options {
+      attributes[key] = options[key];
+    }
+  }
+  if (not has(attributes, "controls")) {
+    attributes.controls = "controls";
+  }
+  let children = [];
+  if (type(sources) == "list") {
+    for item in sources {
+      if (type(item) == "map") {
+        push(children, voidTag("source", {src: item.src, type: item.type}));
+      } else {
+        push(children, voidTag("source", {src: item}));
+      }
+    }
+  } else {
+    attributes.src = sources;
+  }
+  push(children, text("Your browser does not support audio."));
+  return tag("audio", attributes, children);
+}
+
 // An inline script block: inlineScript("console.log(1);").
 function inlineScript(code) {
   return tag("script", nil, raw(code));

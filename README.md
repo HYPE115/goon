@@ -103,23 +103,23 @@ operating system. Imported modules are not bundled: ship the `.goon` files (or a
 ## Installing
 
 `goon-setup.exe` is a self-contained bootstrapper that embeds the compiler, the
-examples, and the self-hosted sources. Running it without options opens the
+standard library and the self-hosted sources. Running it without options opens the
 graphical installer, which is written in GOON (`installer/install.goon`).
 
 ```text
 goon-setup.exe                         graphical installer (GOON)
 goon-setup.exe --gui                   same, explicitly
-goon-setup.exe --all --silent          install with PATH + Start Menu + Desktop
+goon-setup.exe --all --silent          install with PATH
 goon-setup.exe --machine --all         install for all users (asks for UAC elevation)
 goon-setup.exe --dir C:\Goon --path    custom directory
-goon-setup.exe --no-associate          leave .goon files unassociated
 goon-setup.exe --no-update-check       skip the daily GitHub update check
 goon-setup.exe --uninstall --silent    uninstall
 ```
 
-The graphical installer lets you pick the folder, toggle PATH / Start Menu /
-Desktop shortcuts, associate `.goon` files, install for all users, and enable the
-daily update check. It is ordinary GOON code: after installing, it is copied next
+The graphical installer lets you pick the folder, toggle PATH, install for all
+users, and enable the daily update check. It shows
+`logo.png`, the language logo, and copies it into
+the install folder. It is ordinary GOON code: after installing, it is copied next
 to `goon.exe` as `install.goon`, so you can read, modify, and rerun it with:
 
 ```text
@@ -128,10 +128,10 @@ goon install.goon
 
 Default locations:
 
-- User install: `%LOCALAPPDATA%\Goon`, user `PATH`, current user's Start Menu and Desktop.
-- `--machine` install: `%ProgramFiles%\Goon`, system `PATH` (`HKLM`), common Start Menu
-  and Public Desktop. This mode needs administrator rights; the installer requests
-  UAC elevation automatically. Only the installer needs elevation, not `goon` itself.
+- User install: `%LOCALAPPDATA%\Goon`, user `PATH`.
+- `--machine` install: `%ProgramFiles%\Goon`, system `PATH` (`HKLM`). This mode needs
+  administrator rights; the installer requests UAC elevation automatically. Only the
+  installer needs elevation, not `goon` itself.
   Selecting "Install for all users" switches the folder to `%ProgramFiles%\Goon`.
 
 Adding to the user `PATH` does **not** require administrator rights. The installer
@@ -148,10 +148,9 @@ with `.goon` in its `SupportedTypes`, and an `OpenWithProgids` entry on the
 extension. Everything is per-user (`HKCU`) by default and system-wide (`HKLM`)
 with `--machine`, which is why the all-users mode needs elevation.
 
-Use `--no-associate`, or uncheck **Associate .goon files with GOON** in the
-graphical installer, to skip it. Uninstalling removes the registration only when
-its shell command still points at the install being removed, so another GOON
-copy is left alone.
+The association is registered on every install, with no option to skip it.
+Uninstalling removes the registration only when its shell command still points
+at the install being removed, so another GOON copy is left alone.
 
 ### Daily update check
 
@@ -368,9 +367,12 @@ if (not result.ok) {
 | Modules | `import`/`require` |
 | Permissions | `perm`/`permission`, `permissions`, `ring`, `setRing`, `grant`/`grantPerm`, `revoke`/`revokePerm`, `sandbox`/`dropPrivileges`, `isAdmin`, `requirePerm`/`needPerm` |
 | Diagnostics | `error`, `assert`, `try` |
+| Native code | `nativeCompile`/`jit` (JIT-compiles a straight-line numeric function to x86-64 machine code) |
 
 Math constants: `PI`, `E`, `TAU`, `INFINITY`, `NAN`. Ring constants:
 `RING_KERNEL` (0), `RING_SYSTEM` (1), `RING_USER` (2), `RING_SANDBOX` (3).
+
+`nativeCompile(function(x) { return x * x + 1; })` JIT-compiles a function whose body is a single numeric expression (parameters, number constants, `+ - * /`, unary minus) into x86-64 machine code and returns a callable function. Anything outside that subset is rejected, and division by zero follows IEEE-754 (`inf`/`NaN`) instead of raising.
 
 `exec(command, [args...])` returns `{ok, status, stdout, stderr}`. `httpRequest(url)` or `httpRequest({url, method, headers, body, timeout})` performs an HTTP/1.1 request and returns `{ok, status, body, headers}` (HTTPS is not built in; use `exec("curl", ...)` for HTTPS). `jsonParse`/`jsonStringify` map JSON objects to GOON maps and arrays to GOON lists.
 
@@ -591,17 +593,21 @@ explicit path such as `import("lib/csv.goon")` also works. Importing needs the
 | `text` | `normalizeSpace`, `wrap`, `indent`, `dedent`, `slugify`, `levenshtein`, `similarity`, `initials`, `center`, `truncateMiddle`, `pluralize` |
 | `table` | `render`, `renderWith`, `markdown`, `markdownWith` |
 | `ansi` | `style`, `background`, `rgb`, `bold`, `dim`, `italic`, `underline`, `inverse`, `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `gray`, `strip` |
+| `terminal` | `init`, `deinit`, `enabled`, `setEnabled`, `setAutoreset`, `supportsColor`, `paint`, `foreground`, `background`, `rgb`, `backgroundRgb`, `color256`, `backgroundColor256`, `reset`, `strip`, `success`, `failure`, `warning`, `info`, `heading`, `muted`, `fail`, `clear`, `clearLine`, `moveTo`, `moveUp`, `moveDown`, `moveRight`, `moveLeft`, `hideCursor`, `showCursor`, `saveCursor`, `restoreCursor`, `title`, `bell`, `hyperlink`, `promptText`, `prompt`, `confirm`, `choose`, `spinner`, `spinnerLine` (colorama-style CLI colors and helpers) |
 | `validation` | `isBlank`, `isInteger`, `isNumber`, `isHex`, `isEmail`, `isUrl`, `isIdentifier`, `isSlug`, `isHexColor`, `isUuid`, `isCreditCard`, `isIpv4`, `isIpv6`, `isBase64`, `isJson`, `minLength`, `maxLength`, `oneOf`, `missing`, `hasAll` |
 | `email` | `parse`, `parseList`, `validate`, `normalize`, `format`, `message`, `envelope`, `smtp`, `send` (strict address checks, MIME messages, SMTP through curl) |
 | `db` | `open`, `memory`, `save`, `exec`, `query`, `tables`, `schema` (single-table SQL engine persisted as JSON: CREATE/DROP/INSERT/SELECT/UPDATE/DELETE, WHERE, ORDER BY, LIMIT, aggregates) |
 | `worker` | `pool`, `map`, `parallel`, `series`, `retry`, `background`, `debounce`, `throttle` (cooperative workers on the async loop; GOON has no OS threads) |
 | `shell` | `exec`, `output`, `status`, `lines`, `shell`, `pipe`, `spawn`, `which`, `allowed` (command execution behind the `process` permission; cmd/sh pipelines, cooperative spawn) |
+| `desktop` | `app`, `centered`, `alert`, `showError`, `ask`, `pickFile`, `pickFolder`, `saveFile`, `copy`, `paste`, `openUrl`, `screen`, `dpi`, `minimize`, `maximize`, `restore`, `close`, `center`, `run`, `timer`, `panel`, `field`, `primaryButton`, `secondaryButton`, `ghostButton`, `status` (Win32 desktop apps) |
+| `game` | `rectangle`, `overlap`, `containsPoint`, `distance`, `lerp`, `keyboard`, `run`, `fps`, `camera`, `tilemap`, `tileAt`, `tileIndexAt`, `tileRect`, `animation`, `frameAt`, `particles` (canvas game loop and helpers) |
+| `pm` | `path`, `config`, `setConfig`, `registries`, `addRegistry`, `list`, `installed`, `info`, `search`, `install`, `remove`, `update`, `pathFor`, `use` (package manager; also available as `goon pm <command>`) |
 | `svg` | `document`, `escape`, `attrs`, `empty`, `container`, `rect`, `circle`, `ellipse`, `line`, `path`, `polygon`, `polyline`, `text`, `group`, `defs`, `styleSheet`, `linearGradient`, `verticalGradient`, `points` |
 | `ascii` | `bar`, `sparkline`, `progress`, `rule`, `box` |
 | `geometry` | `point`, `add`, `subtract`, `scale`, `magnitude`, `normalize`, `dot`, `distance`, `manhattan`, `midpoint`, `lerp`, `angle`, `rotate`, `rotateAround`, `radians`, `degrees`, `rect`, `center`, `containsPoint`, `intersects`, `union`, `circle`, `circleContains`, `polygonArea`, `boundingBox` |
-| `image` | `create`, `blank`, `get`, `set`, `fill`, `fillRect`, `drawRect`, `line`, `circle`, `fillCircle`, `gradient`, `resize`, `crop`, `blur`, `rotate`, `toPpm`, `savePpm` |
-| `html` | `escape`, `raw`, `text`, `render`, `tag`, `voidTag`, `document`, `link`, `image`, `list`, `table`, `tableWith`, `form`, `input`, `select`, `textarea`, `script`, `inlineScript`, `style`, `meta`, `stylesheet` |
-| `css` | `declarations`, `rule`, `classRule`, `media`, `keyframes`, `variables`, `stylesheet` |
+| `image` | `create`, `blank`, `get`, `set`, `fill`, `fillRect`, `drawRect`, `line`, `circle`, `fillCircle`, `gradient`, `resize`, `crop`, `blur`, `rotate`, `flatten`, `toBmp`, `saveBmp`, `toPpm`, `savePpm` |
+| `html` | `escape`, `raw`, `text`, `render`, `tag`, `voidTag`, `document`, `link`, `image`, `list`, `table`, `tableWith`, `form`, `input`, `select`, `textarea`, `script`, `inlineScript`, `audio`, `style`, `meta`, `stylesheet` |
+| `css` | `declarations`, `rule`, `classRule`, `media`, `keyframes`, `variables`, `stylesheet`, `important`, `fontFace`, `importRule`, `cursorImage`, `cursorImageAt`, `cursorRule`, `cursorRuleAt`, `scrollbar`, `scrollbarHidden`, `scrollBehavior`, `scrollSnap`, `minify`, `parse` |
 | `web` | `template`, `urlEncode`, `urlDecode`, `queryString`, `parseQuery`, `slug`, `page`, `pageWithHead`, `meta`, `stylesheetLink`, `script`, `nav`, `inject`, `fromFile`, `bundle`, `build`, `writeSite` |
 | `router` | `new`, `match`, `matchQuery`, `params`, `query` |
 | `server` | `create`, `listen`, `route`, `get`, `post`, `middleware`, `static`, `staticAt`, `json`, `html`, `text`, `status`, `cors`, `corsWith` |
@@ -615,7 +621,7 @@ explicit path such as `import("lib/csv.goon")` also works. Importing needs the
 | `arena` | `create`, `capacity`, `used`, `remaining`, `stats`, `tryAlloc`, `alloc`, `free`, `reset`, `resetPeak` |
 | `memory` | `usage`, `bytes`, `format`, `limit` |
 | `scheduler` | `every`, `at`, `cron`, `cancel`, `pending`, `jobs`, `run`, `matches` |
-| `js` | `indent`, `onReady`, `query`, `queryAll`, `on`, `text`, `html`, `console`, `fetchJson` |
+| `js` | `indent`, `onReady`, `query`, `queryAll`, `on`, `text`, `html`, `console`, `fetchJson`, `media`, `playMedia`, `pauseMedia`, `toggleMedia`, `stopMedia`, `setVolume`, `muteMedia`, `unmuteMedia`, `seekMedia`, `loopMedia`, `onMediaEnded`, `playSound`, `clickSound`, `scrollTo`, `scrollIntoView`, `onScroll`, `scrollProgress` |
 | `android` | `packagePath`, `manifest`, `activity`, `settingsGradle`, `rootBuildGradle`, `appBuildGradle`, `gradleProperties`, `stringsXml`, `readme`, `scaffold` |
 | `testing` | `test`, `describe`, `beforeEach`, `afterEach`, `expect`, `mock`, `spyOn`, `withSnapshots`, `assertEquals`, `assertTrue`, `assertFalse`, `assertNotNil`, `summary`, `exitWithSummary` |
 | `algo` | `quickSort`, `mergeSort`, `heapSort`, `binarySearch`, `kmpSearch`, `bfs`, `dfs`, `components`, `dijkstra`, `aStar`, `permutations`, `combinations`, `cartesian` |
@@ -873,12 +879,26 @@ The self-hosted interpreter passes the same language tour and all bundled
 examples as the native engine. Both engines are exercised by the integration
 tests.
 
+It also runs itself: `selfhost/bootstrap.goon` executes each example with the
+native engine (stage 0), the GOON interpreter (stage 1) and the GOON
+interpreter running itself (stage 2), then checks that status, stdout and
+stderr are identical at every stage:
+
+```sh
+goon selfhost/bootstrap.goon                 # curated examples
+goon selfhost/bootstrap.goon my-program.goon # any deterministic script
+```
+
+Each stage-2 run is about 400x slower than the native engine, so the check
+takes a few minutes. Graphical and interactive examples are skipped.
+
 Bootstrap progress:
 
 1. **Native interpreter in Rust** — complete.
-2. **Interpreter written in GOON** — complete; it runs itself under the Rust
-   engine and matches the native engine on the test suite.
-3. **Self-hosted interpreter running itself** — the next milestone.
+2. **Interpreter written in GOON** — complete; it matches the native engine on
+   the test suite.
+3. **Self-hosted interpreter running itself** — works, and is checked by
+   `selfhost/bootstrap.goon`.
 4. **Native compiler and full bootstrap** — planned.
 
 ## Project layout
@@ -894,6 +914,9 @@ src/
   span.rs         source locations
   error.rs        shared error type
   interpreter.rs  tree-walking evaluator
+  resolver.rs     static variable resolution (slot annotations)
+  vm.rs           bytecode compiler, peephole pass and stack VM
+  native.rs       x86-64 JIT for numeric functions
   value.rs        runtime values and environments
   builtins.rs     native functions
 tests/
@@ -905,15 +928,17 @@ examples/
   ui_gallery.goon  ui_dashboard.goon
 selfhost/
   goon.goon       interpreter written in GOON
+  bootstrap.goon  stage0/stage1/stage2 comparison check
 lib/
   collections.goon  strings.goon  math.goon  maps.goon  sets.goon
   paths.goon  base64.goon  csv.goon  random.goon  datetime.goon
   crypto.goon  aes.goon  hash.goon  regex.goon  json.goon  log.goon
   format.goon  markdown.goon  heap.goon  linkedList.goon  tree.goon  _bits.goon
   cli.goon  colors.goon  url.goon  semver.goon  text.goon
-  table.goon  ansi.goon  validation.goon  svg.goon  ascii.goon
-  geometry.goon  image.goon  html.goon  css.goon
+  table.goon  ansi.goon  terminal.goon  validation.goon  svg.goon  ascii.goon
+  geometry.goon  image.goon  png.goon  jpeg.goon  html.goon  css.goon
   web.goon  js.goon  android.goon  server.goon  router.goon
+  db.goon  email.goon  shell.goon  worker.goon
   testing.goon  selftest.goon
 website/
   build.goon      generates the GOON website with the web library
@@ -922,7 +947,10 @@ website/
 
 ## Design notes
 
-- Tree-walking interpreter, not a bytecode VM or native code generator (yet).
+- Tree-walking interpreter for the REPL, plus a bytecode VM (dispatch loop,
+  constant folding, superinstructions) for compiled programs, and a baseline
+  x86-64 JIT (`nativeCompile`) for straight-line numeric functions. A full
+  native compiler is still the last bootstrap milestone.
 - Zero external crates.
 - Ordered maps implemented as `Vec<(String, Value)>`.
 - Lexical scoping with reference-counted environments and closures.

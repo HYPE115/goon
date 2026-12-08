@@ -397,6 +397,79 @@ function rotate(image, degrees) {
   return {width: newW, height: newH, pixels: pixels};
 }
 
+// Composites an image with alpha over an opaque background [r, g, b] and
+// returns RGB pixels. Images without alpha are copied unchanged.
+function flatten(image, background) {
+  let channels = _channels(image);
+  let pixels = [];
+  for pixel in image.pixels {
+    let alpha = 255;
+    if (channels > 3 and len(pixel) > 3) { alpha = pixel[3]; }
+    let amount = alpha / 255;
+    let result = [];
+    for c in range(0, 3) {
+      let base = 0;
+      if (background != nil and c < len(background)) { base = background[c]; }
+      push(result, _channel(pixel[c] * amount + base * (1 - amount)));
+    }
+    push(pixels, result);
+  }
+  return {width: image.width, height: image.height, pixels: pixels};
+}
+
+function _pushLe32(target, value) {
+  let remaining = int(value);
+  for i in range(0, 4) {
+    push(target, remaining % 256);
+    remaining = floor(remaining / 256);
+  }
+}
+
+// Encodes a 24-bit BMP as a byte list (bottom-up BGR rows). Alpha is dropped,
+// so flatten() first when the image has transparency.
+function toBmp(image) {
+  let width = int(image.width);
+  let height = int(image.height);
+  let rowSize = int((width * 3 + 3) / 4) * 4;
+  let pixelSize = rowSize * height;
+  let data = [66, 77];
+  _pushLe32(data, 54 + pixelSize);
+  for i in range(0, 4) {
+    push(data, 0);
+  }
+  _pushLe32(data, 54);
+  _pushLe32(data, 40);
+  _pushLe32(data, width);
+  _pushLe32(data, height);
+  push(data, 1);
+  push(data, 0);
+  push(data, 24);
+  push(data, 0);
+  _pushLe32(data, 0);  // no compression
+  _pushLe32(data, pixelSize);
+  _pushLe32(data, 2835);
+  _pushLe32(data, 2835);
+  _pushLe32(data, 0);
+  _pushLe32(data, 0);
+  for y in range(height - 1, -1, -1) {
+    for x in range(0, width) {
+      let pixel = image.pixels[y * width + x];
+      push(data, _channel(pixel[2]));
+      push(data, _channel(pixel[1]));
+      push(data, _channel(pixel[0]));
+    }
+    for pad in range(0, rowSize - width * 3) {
+      push(data, 0);
+    }
+  }
+  return data;
+}
+
+function saveBmp(image, path) {
+  writeFile(path, toBmp(image));
+  return path;
+}
+
 function toPpm(image) {
   let lines = ["P3", str(image.width) + " " + str(image.height), "255"];
   for y in range(0, image.height) {

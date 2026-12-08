@@ -1,0 +1,137 @@
+// Self-hosting bootstrap check: does the GOON interpreter running itself
+// behave like the native engine?
+//
+//   goon selfhost/bootstrap.goon              // a curated set of examples
+//   goon selfhost/bootstrap.goon a.goon b.goon
+//
+// Each file is run three ways:
+//   stage0: goon file                    (the native engine)
+//   stage1: goon selfhost/goon.goon file  (the GOON interpreter)
+//   stage2: goon selfhost/goon.goon selfhost/goon.goon file
+//                                        (the GOON interpreter running itself)
+// Stages 1 and 2 must print exactly what stage 0 prints and exit with the same
+// status. Stage 2 is the "interpreter runs itself" proof; it is roughly 400x
+// slower than the native engine, so this script takes a few minutes.
+//
+// Graphical and interactive examples are skipped: they would open windows or
+// wait for input, and each stage must run unattended.
+
+let paths = import("paths");
+
+let _defaults = [
+  "hello.goon",
+  "fibonacci.goon",
+  "fizzbuzz.goon",
+  "collections.goon",
+  "closures.goon",
+  "strings.goon",
+];
+
+function _root() {
+  let script = scriptPath();
+  if (script == nil) {
+    return cwd();
+  }
+  return paths.dirname(paths.dirname(paths.normalize(script)));
+}
+
+function _outcome(command, arguments) {
+  let result = exec(command, arguments);
+  return {
+    ok: result.ok,
+    status: result.status,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  };
+}
+
+function _firstDifference(expected, actual) {
+  let left = split(expected, "\n");
+  let right = split(actual, "\n");
+  for i in range(0, min(len(left), len(right))) {
+    if (left[i] != right[i]) {
+      return "line " + str(i + 1) + ": expected " + jsonStringify(left[i]) +
+        ", got " + jsonStringify(right[i]);
+    }
+  }
+  if (len(left) != len(right)) {
+    return str(len(left)) + " lines expected, " + str(len(right)) + " printed";
+  }
+  return "";
+}
+
+function _compare(label, expected, actual) {
+  let problems = [];
+  if (expected.status != actual.status) {
+    push(problems, "status " + str(expected.status) + " -> " + str(actual.status));
+  }
+  if (expected.stdout != actual.stdout) {
+    push(problems, "stdout differs (" + _firstDifference(expected.stdout, actual.stdout) + ")");
+  }
+  if (expected.stderr != actual.stderr) {
+    push(problems, "stderr differs (" + _firstDifference(expected.stderr, actual.stderr) + ")");
+  }
+  if (len(problems) == 0) {
+    print("ok   " + label);
+    return true;
+  }
+  print("FAIL " + label);
+  for problem in problems {
+    print("     " + problem);
+  }
+  return false;
+}
+
+function _timed(label, command, arguments) {
+  let started = clock();
+  let result = _outcome(command, arguments);
+  let seconds = (clock() - started) / 1000;
+  print("     " + label + " " + str(int(seconds * 10) / 10) + "s");
+  return result;
+}
+
+let root = _root();
+let argv = args();
+let files = [];
+if (len(argv) == 0) {
+  for name in _defaults {
+    push(files, paths.joinPath([root, "examples", name]));
+  }
+} else {
+  let here = cwd();
+  for name in argv {
+    if (paths.isAbsolute(name)) {
+      push(files, paths.normalize(name));
+    } else {
+      push(files, paths.joinPath([here, name]));
+    }
+  }
+}
+
+// Run from the project root so module imports resolve for every stage.
+chdir(root);
+
+let engine = paths.joinPath([root, "selfhost", "goon.goon"]);
+let exe = exePath();
+let failures = 0;
+for file in files {
+  if (not fileExists(file)) {
+    print("FAIL " + file + " (missing)");
+    failures += 1;
+    continue;
+  }
+  print("== " + paths.basename(file));
+  let native = _timed("stage0", exe, [file]);
+  let once = _timed("stage1", exe, [engine, file]);
+  let twice = _timed("stage2", exe, [engine, engine, file]);
+  if (not _compare(paths.basename(file) + " stage1", native, once)) { failures += 1; }
+  if (not _compare(paths.basename(file) + " stage2", native, twice)) { failures += 1; }
+}
+
+print("");
+if (failures == 0) {
+  print("bootstrap ok: " + str(len(files)) + " file(s) agree across stage0, stage1 and stage2");
+  exit(0);
+}
+print("bootstrap failed: " + str(failures) + " comparison(s) differ");
+exit(1);

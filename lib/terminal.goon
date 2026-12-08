@@ -1,0 +1,419 @@
+// Terminal colors and CLI helpers in the spirit of Python's colorama.
+//
+//   let term = import("terminal");
+//   term.init({color: "auto", autoreset: true});
+//
+//   print(term.success("build done"));
+//   print(term.warning("3 files changed"));
+//   print(term.paint("important", {fore: "yellow", back: "blue", styles: ["bold"]}));
+//   print(term.rgb("truecolor", 255, 128, 0));
+//
+//   let name = term.prompt("Name", "Ada");
+//   if (term.confirm("Continue?", true)) { ... }
+//   let target = term.choose("Deploy where?", ["staging", "prod"]);
+//   for i in range(0, 4) { print(term.spinnerLine(i, "loading")); }
+//
+//   write(term.clear());
+//   print(term.hyperlink("https://goon.dev", "the site"));
+//
+// Colors can be disabled globally (init({color: false})), which makes every
+// helper return plain text. They are enabled by default unless NO_COLOR is set
+// or TERM is "dumb"; FORCE_COLOR overrides the detection. With autoreset on
+// (the default) every painted span ends with a reset; turn it off for
+// colorama's raw behavior where a style persists until reset().
+//
+// Legacy Windows consoles need ENABLE_VIRTUAL_TERMINAL_PROCESSING for ANSI
+// escapes; Windows Terminal, VS Code and modern conhost already support them.
+// Pass init({color: false}) when output goes to an old console or a log file.
+//
+// Control helpers (clear, moveTo, hideCursor, title...) return escape
+// sequences: write(term.clear());. Prompts read from stdin with input().
+
+let _ansi = import("ansi");
+
+const _ESC = chr(27);
+const _RESET_TEXT = _ESC + "[0m";
+
+let _state = {enabled: true, autoreset: true, initialized: false};
+
+// SGR codes, usable as paint({fore: "red"}) or paint({fore: fore.red}).
+let fore = {
+  black: 30, red: 31, green: 32, yellow: 33,
+  blue: 34, magenta: 35, cyan: 36, white: 37,
+  default: 39,
+  brightBlack: 90, brightRed: 91, brightGreen: 92, brightYellow: 93,
+  brightBlue: 94, brightMagenta: 95, brightCyan: 96, brightWhite: 97,
+};
+
+let back = {
+  black: 40, red: 41, green: 42, yellow: 43,
+  blue: 44, magenta: 45, cyan: 46, white: 47,
+  default: 49,
+  brightBlack: 100, brightRed: 101, brightGreen: 102, brightYellow: 103,
+  brightBlue: 104, brightMagenta: 105, brightCyan: 106, brightWhite: 107,
+};
+
+let styles = {
+  reset: 0, bold: 1, dim: 2, italic: 3, underline: 4,
+  blink: 5, rapidBlink: 6, reverse: 7, hidden: 8, strike: 9,
+};
+
+// ------------------------------ configuration -----------------------------
+
+// True when colors look supported: NO_COLOR wins, then FORCE_COLOR, then
+// TERM != "dumb". Terminals are assumed to understand ANSI otherwise.
+function supportsColor() {
+  let env = try(function() {
+    return {no: getEnv("NO_COLOR"), force: getEnv("FORCE_COLOR"), term: getEnv("TERM")};
+  });
+  if (not env.ok) {
+    return true;
+  }
+  if (env.value.no != nil) { return false; }
+  if (env.value.force != nil) { return true; }
+  if (env.value.term != nil and lower(env.value.term) == "dumb") { return false; }
+  return true;
+}
+
+// Configures the module. Options: color (true, false or "auto"), autoreset
+// (boolean). Returns the resulting {enabled, autoreset} state.
+function init(options) {
+  let choice = "auto";
+  if (options != nil and has(options, "color") and options.color != nil) {
+    choice = options.color;
+  }
+  if (choice == true or choice == "always") {
+    _state.enabled = true;
+  } else if (choice == false or choice == "never") {
+    _state.enabled = false;
+  } else {
+    _state.enabled = supportsColor();
+  }
+  if (options != nil and has(options, "autoreset") and options.autoreset != nil) {
+    _state.autoreset = options.autoreset == true;
+  }
+  _state.initialized = true;
+  return {enabled: _state.enabled, autoreset: _state.autoreset};
+}
+
+function deinit() {
+  _state.enabled = false;
+  _state.initialized = false;
+}
+
+function enabled() {
+  return _state.enabled;
+}
+
+function setEnabled(flag) {
+  _state.enabled = flag == true;
+  return _state.enabled;
+}
+
+function setAutoreset(flag) {
+  _state.autoreset = flag == true;
+  return _state.autoreset;
+}
+
+// -------------------------------- colors ----------------------------------
+
+function _foreCode(value) {
+  if (type(value) == "number") { return int(value); }
+  let name = str(value);
+  if (not has(fore, name)) {
+    error("terminal: unknown foreground color '" + name + "'");
+  }
+  return fore[name];
+}
+
+function _backCode(value) {
+  if (type(value) == "number") { return int(value); }
+  let name = str(value);
+  if (not has(back, name)) {
+    error("terminal: unknown background color '" + name + "'");
+  }
+  return back[name];
+}
+
+function _styleCode(value) {
+  if (type(value) == "number") { return int(value); }
+  let name = str(value);
+  if (not has(styles, name)) {
+    error("terminal: unknown style '" + name + "'");
+  }
+  return styles[name];
+}
+
+function _sequence(codes, text) {
+  if (not _state.enabled or len(codes) == 0) {
+    return str(text);
+  }
+  let result = _ESC + "[" + join(codes, ";") + "m" + str(text);
+  if (_state.autoreset) {
+    result += _RESET_TEXT;
+  }
+  return result;
+}
+
+// Styled text from a map: {fore, back, styles}. Names or numeric codes.
+function paint(text, options) {
+  if (options == nil) {
+    return str(text);
+  }
+  let codes = [];
+  if (has(options, "fore") and options.fore != nil) {
+    push(codes, _foreCode(options.fore));
+  }
+  if (has(options, "back") and options.back != nil) {
+    push(codes, _backCode(options.back));
+  }
+  if (has(options, "styles") and options.styles != nil) {
+    let list = options.styles;
+    if (type(list) != "list") {
+      list = [list];
+    }
+    for item in list {
+      push(codes, _styleCode(item));
+    }
+  }
+  return _sequence(codes, text);
+}
+
+function foreground(text, name) {
+  return _sequence([_foreCode(name)], text);
+}
+
+function background(text, name) {
+  return _sequence([_backCode(name)], text);
+}
+
+function rgb(text, red, green, blue) {
+  return _sequence(["38;2;" + str(int(red)) + ";" + str(int(green)) + ";" + str(int(blue))], text);
+}
+
+function backgroundRgb(text, red, green, blue) {
+  return _sequence(["48;2;" + str(int(red)) + ";" + str(int(green)) + ";" + str(int(blue))], text);
+}
+
+// 256-color palette (0-255).
+function color256(text, index) {
+  return _sequence(["38;5;" + str(int(index))], text);
+}
+
+function backgroundColor256(text, index) {
+  return _sequence(["48;5;" + str(int(index))], text);
+}
+
+// Ends any active style ("" when colors are disabled).
+function reset() {
+  if (not _state.enabled) {
+    return "";
+  }
+  return _RESET_TEXT;
+}
+
+// Removes escape sequences, e.g. before writing to a log file.
+function strip(text) {
+  return _ansi.strip(str(text));
+}
+
+// ------------------------------- statuses ---------------------------------
+//
+// Ready-made lines with a symbol and a color: success, failure, warning, info.
+
+function success(text) {
+  return paint("✔ " + str(text), {fore: "green"});
+}
+
+function failure(text) {
+  return paint("✖ " + str(text), {fore: "red"});
+}
+
+function warning(text) {
+  return paint("⚠ " + str(text), {fore: "yellow"});
+}
+
+function info(text) {
+  return paint("ℹ " + str(text), {fore: "cyan"});
+}
+
+function heading(text) {
+  return paint(text, {styles: ["bold", "underline"]});
+}
+
+function muted(text) {
+  return paint(text, {fore: "brightBlack"});
+}
+
+// Prints a red message to stderr and exits (1 by default).
+function fail(message, code) {
+  let status = 1;
+  if (code != nil) {
+    status = code;
+  }
+  writeErr(failure(message) + "\n");
+  exit(status);
+}
+
+// --------------------------- terminal control -----------------------------
+//
+// These return escape sequences; write them yourself:
+//   write(term.clear());
+
+function clear() {
+  return _ESC + "[2J" + _ESC + "[H";
+}
+
+function clearLine() {
+  return _ESC + "[2K\r";
+}
+
+// 1-based row and column.
+function moveTo(row, column) {
+  return _ESC + "[" + str(int(row)) + ";" + str(int(column)) + "H";
+}
+
+function moveUp(count) {
+  return _ESC + "[" + str(int(count)) + "A";
+}
+
+function moveDown(count) {
+  return _ESC + "[" + str(int(count)) + "B";
+}
+
+function moveRight(count) {
+  return _ESC + "[" + str(int(count)) + "C";
+}
+
+function moveLeft(count) {
+  return _ESC + "[" + str(int(count)) + "D";
+}
+
+function hideCursor() {
+  return _ESC + "[?25l";
+}
+
+function showCursor() {
+  return _ESC + "[?25h";
+}
+
+function saveCursor() {
+  return _ESC + "[s";
+}
+
+function restoreCursor() {
+  return _ESC + "[u";
+}
+
+// Sets the terminal window title.
+function title(text) {
+  let clean = replace(str(text), chr(7), "");
+  return _ESC + "]0;" + clean + chr(7);
+}
+
+function bell() {
+  return chr(7);
+}
+
+// A clickable link in terminals that support OSC 8; the label alone when
+// colors are disabled.
+function hyperlink(url, label) {
+  if (not _state.enabled) {
+    return str(label);
+  }
+  return _ESC + "]8;;" + str(url) + _ESC + "\\" + str(label) + _ESC + "]8;;" + _ESC + "\\";
+}
+
+// -------------------------------- prompts ---------------------------------
+
+// The formatted question shown by prompt(): colored text plus the default.
+function promptText(question, defaultValue) {
+  let label = paint(question, {fore: "cyan", styles: ["bold"]});
+  if (defaultValue != nil and len(str(defaultValue)) > 0) {
+    label += " " + paint("[" + str(defaultValue) + "]", {fore: "brightBlack"});
+  }
+  return label + " ";
+}
+
+// Asks a question and returns the answer, or the default when empty (or at
+// end of input).
+function prompt(question, defaultValue) {
+  let answer = input(promptText(question, defaultValue));
+  if (answer == nil) {
+    return defaultValue;
+  }
+  let value = trim(answer);
+  if (len(value) == 0) {
+    return defaultValue;
+  }
+  return value;
+}
+
+// Yes/no question; empty answer (or end of input) returns defaultYes.
+function confirm(question, defaultYes) {
+  let suffix = " [y/N] ";
+  if (defaultYes == true) {
+    suffix = " [Y/n] ";
+  }
+  let label = paint(question, {fore: "cyan", styles: ["bold"]}) + suffix;
+  while (true) {
+    let answer = input(label);
+    if (answer == nil) {
+      return defaultYes == true;
+    }
+    let value = lower(trim(answer));
+    if (len(value) == 0) { return defaultYes == true; }
+    if (value == "y" or value == "yes") { return true; }
+    if (value == "n" or value == "no") { return false; }
+    print(warning("please answer y or n"));
+  }
+}
+
+function _digitsOnly(text) {
+  if (len(text) == 0) { return false; }
+  for ch in text {
+    if (ch < "0" or ch > "9") { return false; }
+  }
+  return true;
+}
+
+// Numbered menu; returns the chosen item, or nil at end of input.
+function choose(question, options) {
+  print(paint(question, {fore: "cyan", styles: ["bold"]}));
+  for i in range(0, len(options)) {
+    print("  " + muted(str(i + 1)) + ") " + str(options[i]));
+  }
+  let label = paint("choice", {fore: "cyan"}) + " [1-" + str(len(options)) + "]: ";
+  while (true) {
+    let answer = input(label);
+    if (answer == nil) {
+      return nil;
+    }
+    let value = trim(answer);
+    if (_digitsOnly(value)) {
+      let index = int(value) - 1;
+      if (index >= 0 and index < len(options)) {
+        return options[index];
+      }
+    }
+    print(warning("invalid choice"));
+  }
+}
+
+// -------------------------------- spinner ---------------------------------
+
+const _SPINNER_FRAMES = ["|", "/", "-", "\\"];
+
+// One ASCII spinner frame, cycling with index.
+function spinner(index) {
+  let position = int(index) % len(_SPINNER_FRAMES);
+  if (position < 0) {
+    position += len(_SPINNER_FRAMES);
+  }
+  return _SPINNER_FRAMES[position];
+}
+
+// A spinner frame followed by a label: spinnerLine(i, "loading").
+function spinnerLine(index, label) {
+  return paint(spinner(index), {fore: "cyan"}) + " " + str(label);
+}

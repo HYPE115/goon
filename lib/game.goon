@@ -1,0 +1,197 @@
+// Small game toolkit over the UI canvas and event loop.
+//
+//   let game = import("game");
+//   let window = uiWindow("Catch", 640, 520);
+//   let canvas = uiCanvas(window, 0, 0, 640, 480);
+//   let keys = game.keyboard();
+//
+//   game.run(window, {
+//     fps: 60,
+//     onEvent: function(event) { keys.update(event); },
+//     onTick: function(delta) {
+//       uiDrawClear(canvas, "#10131A");
+//       uiFillRect(canvas, 10, 10, 40, 40, "#C8F04A");
+//       keys.clear();
+//     },
+//   });
+//
+// The loop is a UI timer in the single-threaded runtime, so `fps` is a target,
+// not a guarantee. Key events are key-down only (the runtime does not report
+// releases), which is why the keyboard exposes wasPressed() instead of held().
+
+function _option(options, name, fallback) {
+  if (options == nil or not has(options, name) or options[name] == nil) {
+    return fallback;
+  }
+  return options[name];
+}
+
+// ------------------------------- geometry ---------------------------------
+
+function rectangle(x, y, width, height) {
+  return {x: x, y: y, width: width, height: height};
+}
+
+// Axis-aligned bounding-box intersection.
+function overlap(a, b) {
+  return a.x < b.x + b.width and a.x + a.width > b.x and
+    a.y < b.y + b.height and a.y + a.height > b.y;
+}
+
+function containsPoint(rect, x, y) {
+  return x >= rect.x and x < rect.x + rect.width and
+    y >= rect.y and y < rect.y + rect.height;
+}
+
+function distance(ax, ay, bx, by) {
+  return sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+}
+
+function lerp(a, b, amount) {
+  return a + (b - a) * amount;
+}
+
+// -------------------------------- input -----------------------------------
+
+// Keyboard state: update(event) for every UI event, clear() once per tick.
+function keyboard() {
+  let state = {lastKey: nil, pressed: {}};
+  state.update = function(event) {
+    if (event.type != "key") { return; }
+    let key = str(event.key);
+    state.lastKey = key;
+    state.pressed[key] = true;
+  };
+  state.clear = function() {
+    state.pressed = {};
+  };
+  state.wasPressed = function(key) {
+    return has(state.pressed, str(key));
+  };
+  state.last = function() {
+    return state.lastKey;
+  };
+  return state;
+}
+
+// ------------------------------ game loop ---------------------------------
+
+// Runs a timer-driven loop until the window closes.
+// Options: fps, onTick(deltaSeconds), onEvent(event) - returning false stops.
+function run(window, options) {
+  let speed = _option(options, "fps", 60);
+  let interval = max(1, int(1000 / speed));
+  let previous = clock();
+  uiSetTimer(window, 1, interval);
+  uiRun(window, function(event) {
+    if (has(options, "onEvent")) {
+      if (options.onEvent(event) == false) { return false; }
+    }
+    if (event.type == "timer") {
+      let now = clock();
+      let delta = (now - previous) / 1000;
+      previous = now;
+      if (has(options, "onTick")) { options.onTick(delta); }
+    }
+    return true;
+  });
+  uiStopTimer(window, 1);
+}
+
+// Frames per second from a tick delta (seconds).
+function fps(delta) {
+  if (delta <= 0) { return 0; }
+  return 1 / delta;
+}
+
+// -------------------------------- camera ----------------------------------
+
+// A 2D camera: world coordinates to screen coordinates and back.
+function camera(x, y, zoom) {
+  let cam = {x: x, y: y, zoom: zoom};
+  cam.toScreen = function(worldX, worldY) {
+    return [(worldX - cam.x) * cam.zoom, (worldY - cam.y) * cam.zoom];
+  };
+  cam.toWorld = function(screenX, screenY) {
+    return [screenX / cam.zoom + cam.x, screenY / cam.zoom + cam.y];
+  };
+  // Centers the camera on a point inside a viewport.
+  cam.follow = function(targetX, targetY, viewWidth, viewHeight) {
+    cam.x = targetX - viewWidth / (2 * cam.zoom);
+    cam.y = targetY - viewHeight / (2 * cam.zoom);
+  };
+  return cam;
+}
+
+// ------------------------------- tilemaps ---------------------------------
+
+// A grid of tiles stored as a flat row-major list.
+function tilemap(columns, rows, tileSize, tiles) {
+  return {columns: columns, rows: rows, tileSize: tileSize, tiles: tiles};
+}
+
+function tileAt(map, column, row) {
+  if (column < 0 or row < 0 or column >= map.columns or row >= map.rows) {
+    return nil;
+  }
+  return map.tiles[row * map.columns + column];
+}
+
+// Column and row under a world position.
+function tileIndexAt(map, x, y) {
+  return [floor(x / map.tileSize), floor(y / map.tileSize)];
+}
+
+function tileRect(map, column, row) {
+  return rectangle(column * map.tileSize, row * map.tileSize, map.tileSize, map.tileSize);
+}
+
+// ------------------------------ animation ---------------------------------
+
+function animation(frames, frameTime) {
+  return {frames: frames, frameTime: frameTime};
+}
+
+// The frame shown at a given elapsed time (loops).
+function frameAt(animation, elapsed) {
+  if (len(animation.frames) == 0) { return nil; }
+  let index = floor(elapsed / animation.frameTime) % len(animation.frames);
+  if (index < 0) { index += len(animation.frames); }
+  return animation.frames[index];
+}
+
+// ------------------------------- particles --------------------------------
+
+// A tiny particle pool: spawn(x, y, count, speed), update(delta), and the
+// `items` list ({x, y, vx, vy, life} maps) for drawing.
+function particles() {
+  let state = {items: []};
+  state.spawn = function(x, y, count, speed) {
+    for i in range(0, count) {
+      let angle = random() * 2 * PI;
+      let velocity = speed * (0.5 + random());
+      push(state.items, {
+        x: x,
+        y: y,
+        vx: cos(angle) * velocity,
+        vy: sin(angle) * velocity,
+        life: 1,
+      });
+    }
+    return state;
+  };
+  state.update = function(delta) {
+    let alive = [];
+    for item in state.items {
+      item.x += item.vx * delta;
+      item.y += item.vy * delta;
+      item.life -= delta;
+      if (item.life > 0) {
+        push(alive, item);
+      }
+    }
+    state.items = alive;
+    return state;
+  };
+  return state;
+}

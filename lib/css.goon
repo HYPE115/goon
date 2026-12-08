@@ -62,6 +62,102 @@ function importRule(url) {
   return "@import url(\"" + str(url) + "\");\n";
 }
 
+// ------------------------- cursors and scrollbars --------------------------
+//
+// Custom cursors and scrollbars need a few engine-specific rules, so these
+// helpers emit the cross-browser form at once:
+// - scrollbars: Firefox understands scrollbar-width/scrollbar-color,
+//   Chromium, Edge and Safari understand ::-webkit-scrollbar*.
+// - cursors: keep the image small (32x32 at most; larger images are ignored
+//   by some engines), and always pass a fallback keyword.
+
+function _option(options, name, fallback) {
+  if (options == nil or not has(options, name) or options[name] == nil) {
+    return fallback;
+  }
+  return options[name];
+}
+
+function _cursorFallback(fallback) {
+  if (fallback == nil or len(str(fallback)) == 0) {
+    return "auto";
+  }
+  return str(fallback);
+}
+
+// A cursor value with a fallback keyword: css.cursorImage("paw.png", "auto").
+function cursorImage(url, fallback) {
+  return "url(\"" + str(url) + "\"), " + _cursorFallback(fallback);
+}
+
+// A cursor value with a hotspot: css.cursorImageAt("paw.png", 4, 4, "auto").
+// Engines that do not support hotspots ignore the coordinates.
+function cursorImageAt(url, x, y, fallback) {
+  return "url(\"" + str(url) + "\") " + str(int(x)) + " " + str(int(y)) + ", " +
+    _cursorFallback(fallback);
+}
+
+// Rule applying a custom cursor: css.cursorRule("body", "paw.png", "auto").
+function cursorRule(selector, url, fallback) {
+  return rule(selector, {cursor: cursorImage(url, fallback)});
+}
+
+// Rule applying a cursor with a hotspot.
+function cursorRuleAt(selector, url, x, y, fallback) {
+  return rule(selector, {cursor: cursorImageAt(url, x, y, fallback)});
+}
+
+// Cross-browser scrollbar styling. Options: width (px, 10), thumb ("#888"),
+// track ("#f1f1f1"), hover (thumb by default), radius (half the width),
+// firefoxWidth ("thin", or "auto"/"none").
+function scrollbar(selector, options) {
+  let width = _option(options, "width", 10);
+  let thumb = _option(options, "thumb", "#888");
+  let track = _option(options, "track", "#f1f1f1");
+  let hover = _option(options, "hover", thumb);
+  let radius = _option(options, "radius", int(width / 2));
+  let firefoxWidth = _option(options, "firefoxWidth", "thin");
+  let size = str(width) + "px";
+  let round = str(radius) + "px";
+  let result = rule(selector, {
+    "scrollbar-width": firefoxWidth,
+    "scrollbar-color": str(thumb) + " " + str(track),
+  });
+  result += rule(selector + "::-webkit-scrollbar", {width: size, height: size});
+  result += rule(selector + "::-webkit-scrollbar-track", {
+    background: str(track),
+    "border-radius": round,
+  });
+  result += rule(selector + "::-webkit-scrollbar-thumb", {
+    background: str(thumb),
+    "border-radius": round,
+  });
+  result += rule(selector + "::-webkit-scrollbar-thumb:hover", {background: str(hover)});
+  return result;
+}
+
+// Hides the scrollbar but keeps the content scrollable, in both engines.
+function scrollbarHidden(selector) {
+  let result = rule(selector, {"scrollbar-width": "none", "-ms-overflow-style": "none"});
+  result += rule(selector + "::-webkit-scrollbar", {display: "none"});
+  return result;
+}
+
+// Smooth scrolling and scroll snapping for a container.
+function scrollBehavior(selector, behavior) {
+  return rule(selector, {"scroll-behavior": behavior});
+}
+
+function scrollSnap(selector, axis, strictness) {
+  let kind = "x";
+  if (axis != nil) { kind = str(axis); }
+  let values = {"scroll-snap-type": kind + " mandatory"};
+  if (strictness == "proximity") {
+    values = {"scroll-snap-type": kind + " proximity"};
+  }
+  return rule(selector, values);
+}
+
 // ------------------------------ reading CSS --------------------------------
 
 function _stripComments(text) {

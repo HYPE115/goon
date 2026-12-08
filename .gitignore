@@ -4,3 +4,4 @@ installer/target/
 .DS_Store
 goon-setup.exe
 goon.cmd
+/website/

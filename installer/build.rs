@@ -25,7 +25,7 @@ fn main() {
     files.push(("goon.cmd".to_string(), cmd));
 
     // .goon assets
-    for dir in ["examples", "selfhost", "lib"] {
+    for dir in ["selfhost", "lib"] {
         let p = root.join(dir);
         if p.exists() {
             let mut entries: Vec<_> = fs::read_dir(&p).unwrap().filter_map(|e| e.ok()).collect();
@@ -58,6 +58,15 @@ fn main() {
         ));
     }
 
+    // Logo shown in the graphical installer and copied next to goon.exe.
+    // logo.bmp is the pre-rendered version so the window opens immediately.
+    for logo in ["logo.png", "logo.bmp"] {
+        let path = root.join(logo);
+        if path.exists() {
+            files.push((logo.to_string(), fs::read(&path).unwrap()));
+        }
+    }
+
     // README
     let readme = root.join("README.md");
     if readme.exists() {
@@ -78,9 +87,10 @@ fn main() {
     f.write_all(&out_bytes).unwrap();
 
     println!("cargo:rerun-if-changed={}", exe.display());
-    println!("cargo:rerun-if-changed={}", root.join("examples").display());
     println!("cargo:rerun-if-changed={}", root.join("selfhost").display());
     println!("cargo:rerun-if-changed={}", root.join("lib").display());
+    println!("cargo:rerun-if-changed={}", root.join("logo.png").display());
+    println!("cargo:rerun-if-changed={}", root.join("logo.bmp").display());
     println!("cargo:rerun-if-changed={}", readme.display());
     println!("cargo:rerun-if-changed={}", goon_installer.display());
     println!("cargo:rerun-if-changed={}", update_checker.display());

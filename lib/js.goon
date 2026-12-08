@@ -49,3 +49,100 @@ function fetchJson(url, handler) {
     "  .then(function(response) { return response.json(); })\n" +
     "  .then(" + handler + ");";
 }
+
+// ------------------------------ sound and music ---------------------------
+//
+// Media helpers target an <audio> or <video> element by selector. Browsers
+// only allow playback with sound after a user gesture (click, key press),
+// so call these from event handlers or keep the element muted.
+
+function media(selector) {
+  return "document.querySelector(" + jsonStringify(selector) + ")";
+}
+
+function playMedia(selector) {
+  return media(selector) + ".play();";
+}
+
+function pauseMedia(selector) {
+  return media(selector) + ".pause();";
+}
+
+function toggleMedia(selector) {
+  return "var m = " + media(selector) + ";\n" +
+    "if (m.paused) { m.play(); } else { m.pause(); }";
+}
+
+// Stops and rewinds.
+function stopMedia(selector) {
+  return "var m = " + media(selector) + ";\n" +
+    "m.pause();\n" +
+    "m.currentTime = 0;";
+}
+
+// Volume from 0 to 1 (clamped).
+function setVolume(selector, value) {
+  let level = value;
+  if (level < 0) { level = 0; }
+  if (level > 1) { level = 1; }
+  return media(selector) + ".volume = " + str(level) + ";";
+}
+
+function muteMedia(selector) {
+  return media(selector) + ".muted = true;";
+}
+
+function unmuteMedia(selector) {
+  return media(selector) + ".muted = false;";
+}
+
+// Jumps to a position in seconds.
+function seekMedia(selector, seconds) {
+  return media(selector) + ".currentTime = " + str(seconds) + ";";
+}
+
+function loopMedia(selector, flag) {
+  return media(selector) + ".loop = " + str(flag == true) + ";";
+}
+
+// Calls `handler` (a JS function source) when playback ends.
+function onMediaEnded(selector, handler) {
+  return on(selector, "ended", handler);
+}
+
+// Plays a one-off sound: playSound("ping.mp3").
+function playSound(url) {
+  return "new Audio(" + jsonStringify(url) + ").play();";
+}
+
+// Plays a sound when an element is clicked.
+function clickSound(selector, url) {
+  return on(selector, "click", "function() { new Audio(" + jsonStringify(url) + ").play(); }");
+}
+
+// -------------------------------- scrolling -------------------------------
+
+// Scrolls the window to an absolute position; behavior is "smooth" or "auto".
+function scrollTo(top, behavior) {
+  return "window.scrollTo({top: " + str(top) + ", behavior: " + jsonStringify(behavior) + "});";
+}
+
+// Scrolls an element into view.
+function scrollIntoView(selector, behavior) {
+  return query(selector) + ".scrollIntoView({behavior: " + jsonStringify(behavior) + "});";
+}
+
+function onScroll(selector, handler) {
+  return on(selector, "scroll", handler);
+}
+
+// Calls `handler` (a JS function source) with the scroll percentage (0-100)
+// of an element, each time it scrolls.
+function scrollProgress(selector, handler) {
+  return on(selector, "scroll", "function() {\n" +
+    "  var el = this;\n" +
+    "  var max = el.scrollHeight - el.clientHeight;\n" +
+    "  var percent = max > 0 ? (el.scrollTop / max) * 100 : 0;\n" +
+    "  (" + handler + ")(percent);\n" +
+    "}");
+}

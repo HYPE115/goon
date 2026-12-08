@@ -250,6 +250,80 @@ fn language_tour() {
 }
 
 #[test]
+fn native_compile_jits_numeric_functions() {
+    let output = run_program(
+        r#"
+let square = nativeCompile(function(x) { return x * x + 1; });
+print(square(5));
+let combine = nativeCompile(function(a, b) { return (a + b) * 2 - a / b; });
+print(combine(4, 2));
+print(jit(function(x) { return -x * 3; })(2));
+print(nativeCompile(function() { return 6 * 7; })());
+let rejected = try(function() { return nativeCompile(function(x) { return "text"; }); });
+print(rejected.ok);
+"#,
+        &[],
+    );
+    assert!(output.status.success(), "stderr: {}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "26\n10\n-6\n42\nfalse\n");
+}
+
+#[test]
+fn native_compile_covers_the_numeric_subset() {
+    let output = run_program(
+        r#"
+let four = nativeCompile(function(a, b, c, d) { return (a + b) * (c - d); });
+print(four(2, 3, 10, 4));
+let divide = jit(function(x, y) { return x / y; });
+print(divide(7, 2));
+let deep = nativeCompile(function(x) { return ((x + 1) * (x - 1)) / (x + 1); });
+print(deep(3));
+let collections = import("collections");
+let doubled = collections.map([1, 2, 3], nativeCompile(function(x) { return x * 2; }));
+print(doubled);
+print(type(doubled[0]));
+let badType = try(function() { return nativeCompile(function(x) { return x + 1; })("a"); });
+print(badType.ok);
+let badArity = try(function() {
+  let f = nativeCompile(function(x) { return x; });
+  return f();
+});
+print(badArity.ok);
+"#,
+        &[],
+    );
+    assert!(output.status.success(), "stderr: {}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "30\n3.5\n2\n[2, 4, 6]\nnumber\nfalse\nfalse\n"
+    );
+}
+
+#[test]
+fn native_compile_rejects_unsupported_bodies() {
+    let output = run_program(
+        r#"
+let checks = [
+  function(x) { let y = x + 1; return y; },
+  function(x) { return "text"; },
+  function(x) { return x < 1; },
+  function(x) { if (x > 0) { return x; } return -x; },
+  function(x) { return x % 2; },
+  function(a, b, c, d, e) { return a; },
+  function(a, b, c, d) { return a + (b + (c + (d + a))); },
+];
+for check in checks {
+  let outcome = try(function() { return nativeCompile(check); });
+  print(outcome.ok);
+}
+"#,
+        &[],
+    );
+    assert!(output.status.success(), "stderr: {}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "false\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse\n");
+}
+
+#[test]
 fn syntax_errors_report_a_location() {
     let output = run_program("let x = ;", &[]);
     assert_eq!(output.status.code(), Some(1));
@@ -564,8 +638,8 @@ fn gui_installer_headless_installs() {
     );
     assert!(target.join("goon.exe").exists(), "goon.exe was not copied");
     assert!(
-        target.join("examples").join("hello.goon").exists(),
-        "examples were not copied"
+        !target.join("examples").exists(),
+        "examples should no longer be installed"
     );
     assert!(
         target.join("selfhost").join("goon.goon").exists(),
@@ -924,4 +998,119 @@ print(contains(attempt.error, "permission denied"));
     );
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), "false\ntrue\n");
+}
+
+fn run_pm(args: &[&str]) -> Output {
+    let mut command = Command::new(binary());
+    command.arg("pm");
+    for arg in args {
+        command.arg(arg);
+    }
+    command.output().expect("run goon pm")
+}
+
+#[test]
+fn pm_help_lists_commands() {
+    let output = run_pm(&[]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let out = text(&output.stdout);
+    assert!(out.contains("GOON package manager"), "out: {}", out);
+    assert!(out.contains("install"), "out: {}", out);
+    assert!(out.contains("list"), "out: {}", out);
+}
+
+#[test]
+fn pm_install_from_local_folder() {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let name = format!("testpkg{}", id);
+    let dir = std::env::temp_dir().join(format!("goon-pm-test-{}", id));
+    fs::create_dir_all(&dir).expect("create temp dir");
+
+    // A tiny package folder with a manifest.
+    fs::write(
+        dir.join("module.json"),
+        &format!(
+            r#"{{
+  "name": "{}",
+  "version": "1.0.0",
+  "entry": "main.goon",
+  "description": "A test package"
+}}"#,
+            name
+        ),
+    )
+    .expect("write manifest");
+    fs::write(
+        dir.join("main.goon"),
+        &format!("let name = \"{}\";\nfunction greet() {{ return \"hi\"; }}\n", name),
+    )
+    .expect("write package");
+
+    // Install from the local folder (goon install <folder>).
+    let output = run_pm(&[&dir.to_string_lossy()]);
+    assert!(output.status.success(), "install: {}", text(&output.stderr));
+    let out = text(&output.stdout);
+    assert!(out.contains("installed:"), "out: {}", out);
+
+    // Use the package from a program.
+    let prog = temp_program(
+        &format!(
+            r#"
+let pm = import("pm");
+let pkg = pm.use("{}", nil, nil);
+print(pkg.greet());
+"#,
+            name
+        ),
+    );
+    let output = Command::new(binary())
+        .arg(&prog)
+        .output()
+        .expect("run program using pm package");
+    assert!(output.status.success(), "use: {}", text(&output.stderr));
+    assert!(text(&output.stdout).contains("hi"), "out: {}", text(&output.stdout));
+
+    // Remove the package.
+    let output = run_pm(&["remove", &name]);
+    assert!(output.status.success(), "remove: {}", text(&output.stderr));
+    let out = text(&output.stdout);
+    assert!(out.contains(&format!("removed: {}@1.0.0", name)), "out: {}", out);
+
+    cleanup(&prog);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn max_memory_limit_reports_a_clean_error() {
+    let output = run_with_options(
+        "let xs = [];\nfor i in range(200000) { push(xs, i) }\nprint(len(xs));\n",
+        &["--max-memory", "1"],
+    );
+    assert!(
+        !output.status.success(),
+        "expected the memory budget to stop the program"
+    );
+    assert!(
+        text(&output.stderr).contains("memory limit exceeded"),
+        "unexpected stderr: {}",
+        text(&output.stderr)
+    );
+}
+
+#[test]
+fn max_memory_limit_accepts_suffixes() {
+    let output = run_with_options("print(1 + 1);\n", &["--max-memory", "2G"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "2\n");
+}
+
+#[test]
+fn max_memory_limit_rejects_bad_sizes() {
+    let output = run_with_options("print(1);\n", &["--max-memory", "banana"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        text(&output.stderr).contains("invalid size"),
+        "unexpected stderr: {}",
+        text(&output.stderr)
+    );
 }
