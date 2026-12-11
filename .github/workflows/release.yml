@@ -2,110 +2,97 @@ name: Build GOON (multi-platform)
 
 on:
   push:
-    branches: [ main, web ]
+    branches: [main, web]
   pull_request:
-    branches: [ main ]
+    branches: [main]
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: "-C link-arg=-s"
 
 jobs:
   build-windows:
     name: Windows ${{ matrix.arch }}
     runs-on: windows-latest
     strategy:
+      fail-fast: false
       matrix:
-        arch: [x64, x86]
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+            profile: release
+          - arch: x86
+            target: i686-pc-windows-msvc
+            profile: release_win32
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          target: ${{ matrix.arch == 'x64' && 'x86_64-pc-windows-msvc' || 'i686-pc-windows-msvc' }}
+          targets: ${{ matrix.target }}
 
       - name: Build goon (${{ matrix.arch }})
-        run: |
-          if ("${{ matrix.arch }}" -eq "x64") {
-            cargo build --release --target x86_64-pc-windows-msvc
-          } else {
-            cargo build --release --profile release_win32 --target i686-pc-windows-msvc
-          }
+        run: cargo build --profile ${{ matrix.profile }} --target ${{ matrix.target }}
 
       - name: Build goon-setup (${{ matrix.arch }})
-        run: |
-          if ("${{ matrix.arch }}" -eq "x64") {
-            cargo build --release --manifest-path installer/Cargo.toml --target x86_64-pc-windows-msvc
-          } else {
-            cargo build --release --profile release_win32 --manifest-path installer/Cargo.toml --target i686-pc-windows-msvc
-          }
+        run: cargo build --profile ${{ matrix.profile }} --manifest-path installer/Cargo.toml --target ${{ matrix.target }}
 
       - name: Copy artifacts (${{ matrix.arch }})
         run: |
-          $target = if ("${{ matrix.arch }}" -eq "x64") { "x86_64-pc-windows-msvc" } else { "i686-pc-windows-msvc" }
-          $suffix = if ("${{ matrix.arch }}" -eq "x64") { "x64" } else { "x86" }
-          New-Item -ItemType Directory -Path "dist/windows-${suffix}" -Force | Out-Null
-          Copy-Item "target/${target}/release/goon.exe" "dist/windows-${suffix}/goon.exe" -Force
-          Copy-Item "target/${target}/release/goon-setup.exe" "dist/windows-${suffix}/goon-setup.exe" -Force
-          Copy-Item "target/${target}/release/goon.cmd" "dist/windows-${suffix}/goon.cmd" -Force
+          $target = "${{ matrix.target }}"
+          $profile = "${{ matrix.profile }}"
+          $folder = "dist/windows-${{ matrix.arch }}"
+          New-Item -ItemType Directory -Path $folder -Force | Out-Null
+          Copy-Item "target/$target/$profile/goon.exe" "$folder/goon.exe" -Force
+          Copy-Item "installer/target/$target/$profile/goon-setup.exe" "$folder/goon-setup.exe" -Force
 
       - name: Upload artifacts (${{ matrix.arch }})
         uses: actions/upload-artifact@v4
         with:
           name: goon-windows-${{ matrix.arch }}
-          path: dist/windows-${{ matrix.arch == 'x64' && 'x64' || 'x86' }}/
+          path: dist/windows-${{ matrix.arch }}/
           retention-days: 7
 
   build-linux:
     name: Linux ${{ matrix.arch }}
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        arch: [x64, x86]
+        include:
+          - arch: x64
+            target: x86_64-unknown-linux-musl
+            profile: release_linux
+          - arch: x86
+            target: i686-unknown-linux-musl
+            profile: release_linux
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          target: ${{ matrix.arch == 'x64' && 'x86_64-unknown-linux-gnu' || 'i686-unknown-linux-gnu' }}
+          targets: ${{ matrix.target }}
 
-      - name: Install cross-linker for Linux i686
-        if: ${{ matrix.arch == 'x86' }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-multilib
-
+      # The musl targets link statically with rust-lld (see .cargo/config.toml),
+      # so the binaries run on every distribution without extra packages.
       - name: Build goon (${{ matrix.arch }})
-        run: |
-          if ("${{ matrix.arch }}" -eq "x64") {
-            cargo build --release --target x86_64-unknown-linux-gnu
-          } else {
-            cargo build --release --profile release_linux --target i686-unknown-linux-gnu
-          }
+        run: cargo build --profile ${{ matrix.profile }} --target ${{ matrix.target }}
 
       - name: Build goon-setup (${{ matrix.arch }})
-        run: |
-          if ("${{ matrix.arch }}" -eq "x64") {
-            cargo build --release --manifest-path installer/Cargo.toml --target x86_64-unknown-linux-gnu
-          } else {
-            cargo build --release --profile release_linux --manifest-path installer/Cargo.toml --target i686-unknown-linux-gnu
-          }
+        run: cargo build --profile ${{ matrix.profile }} --manifest-path installer/Cargo.toml --target ${{ matrix.target }}
 
       - name: Copy artifacts (${{ matrix.arch }})
         run: |
-          $target = if ("${{ matrix.arch }}" -eq "x64") { "x86_64-unknown-linux-gnu" } else { "i686-unknown-linux-gnu" }
-          $suffix = if ("${{ matrix.arch }}" -eq "x64") { "x64" } else { "x86" }
-          New-Item -ItemType Directory -Path "dist/linux-${suffix}" -Force | Out-Null
-          Copy-Item "target/${target}/release/goon" "dist/linux-${suffix}/goon" -Force
-          Copy-Item "target/${target}/release/goon-setup" "dist/linux-${suffix}/goon-setup" -Force
+          mkdir -p "dist/linux-${{ matrix.arch }}"
+          cp "target/${{ matrix.target }}/${{ matrix.profile }}/goon" "dist/linux-${{ matrix.arch }}/goon"
+          cp "installer/target/${{ matrix.target }}/${{ matrix.profile }}/goon-setup" "dist/linux-${{ matrix.arch }}/goon-setup"
 
       - name: Upload artifacts (${{ matrix.arch }})
         uses: actions/upload-artifact@v4
         with:
           name: goon-linux-${{ matrix.arch }}
-          path: dist/linux-${{ matrix.arch == 'x64' && 'x64' || 'x86' }}/
+          path: dist/linux-${{ matrix.arch }}/
           retention-days: 7
 
   release:
