@@ -10,9 +10,6 @@
 
 // ---------------------------------------------------------------- utilities
 
-let png = import("png");
-let image = import("image");
-
 function joinPath(base, name) {
   if (endsWith(base, "\\") or endsWith(base, "/")) {
     return base + name;
@@ -109,30 +106,29 @@ function tempDir() {
   return base;
 }
 
-// Returns the logo to draw: {path, width, height, temporary}. uiDrawImage only
-// loads BMP files, so logo.bmp (pre-rendered from logo.png) is used when it is
-// available; otherwise logo.png is decoded, which is correct but slow (the
-// pure-GOON PNG decoder takes seconds on a full-size logo).
+// Returns the logo to draw: {path, width, height, temporary}. uiDrawImage now
+// decodes PNG (GDI+) natively, so logo.png is drawn directly: no .bmp file is
+// needed, no temporary file is written, and no slow pure-GOON decode runs.
 function prepareLogo(maxWidth, maxHeight) {
-  let ready = joinPath(scriptRoot(), "logo.bmp");
-  if (fileExists(ready) and maxWidth >= 42 and maxHeight >= 56) {
-    return {path: ready, width: 42, height: 56, temporary: false};
-  }
   let source = joinPath(scriptRoot(), "logo.png");
   if (not fileExists(source)) { return nil; }
-  let outcome = try(function() {
-    let picture = png.decode(readBytes(source));
-    let scale = min(maxWidth / picture.width, maxHeight / picture.height);
-    let width = max(1, int(picture.width * scale));
-    let height = max(1, int(picture.height * scale));
-    let scaled = image.resize(picture, width, height);
-    let flat = image.flatten(scaled, [15, 17, 21]);
-    let path = joinPath(tempDir(), "goon-logo-" + str(pid()) + ".bmp");
-    image.saveBmp(flat, path);
-    return {path: path, width: width, height: height, temporary: true};
+  let width = maxWidth;
+  let height = maxWidth;
+  let header = try(function() {
+    let data = readBytes(source);
+    if (len(data) >= 24 and data[0] == 137 and data[1] == 80 and data[2] == 78 and data[3] == 71) {
+      let w = data[16] * 16777216 + data[17] * 65536 + data[18] * 256 + data[19];
+      let h = data[20] * 16777216 + data[21] * 65536 + data[22] * 256 + data[23];
+      return {width: w, height: h};
+    }
+    return nil;
   });
-  if (not outcome.ok) { return nil; }
-  return outcome.value;
+  if (header.ok and header.value != nil and header.value.width > 0 and header.value.height > 0) {
+    let scale = min(maxWidth / header.value.width, maxHeight / header.value.height);
+    width = max(1, int(header.value.width * scale));
+    height = max(1, int(header.value.height * scale));
+  }
+  return {path: source, width: width, height: height, temporary: false};
 }
 
 // ------------------------------------------------------------ install steps
@@ -282,11 +278,6 @@ function installSteps(dir, addPath, machine, checkUpdates, associate, setupOverr
     let logoTarget = joinPath(dir, "logo.png");
     if (fileExists(logo) and not samePath(logo, logoTarget)) {
       copyFile(logo, logoTarget);
-    }
-    let logoBmp = joinPath(root, "logo.bmp");
-    let logoBmpTarget = joinPath(dir, "logo.bmp");
-    if (fileExists(logoBmp) and not samePath(logoBmp, logoBmpTarget)) {
-      copyFile(logoBmp, logoBmpTarget);
     }
     let script = scriptPath();
     if (script != nil and fileExists(script)) {

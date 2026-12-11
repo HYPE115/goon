@@ -102,6 +102,8 @@ pub enum NativeKind {
     JsonParse,
     JsonStringify,
     NativeCompile,
+    RunBytecode,
+    Hardware,
     HttpRequest,
     HttpListen,
     HttpAccept,
@@ -155,6 +157,26 @@ pub enum NativeKind {
     UiTheme,
     UiPanel,
     UiCanvas,
+    UiWebview,
+    UiWebviewNavigate,
+    UiWebviewHtml,
+    UiWebviewEval,
+    UiWebviewUrl,
+    UiWebviewTitle,
+    UiWebviewReady,
+    UiWebviewReload,
+    UiWebviewBack,
+    UiWebviewForward,
+    UiWebviewStop,
+    UiWebviewFocus,
+    UiWebviewMessages,
+    MicDevices,
+    MicStart,
+    MicStop,
+    MicLevel,
+    MicTime,
+    MicState,
+    MicCancel,
     UiStyle,
     UiSetFont,
     UiMove,
@@ -188,6 +210,7 @@ pub enum NativeKind {
     UiTextSize,
     UiDrawGradient,
     UiDrawImage,
+    ImageDecode,
     Import,
     Perm,
     Permissions,
@@ -299,6 +322,8 @@ pub fn install(globals: &Env) {
     define(&["jsonParse"], NativeKind::JsonParse);
     define(&["jsonStringify"], NativeKind::JsonStringify);
     define(&["nativeCompile", "jit"], NativeKind::NativeCompile);
+    define(&["runBytecode"], NativeKind::RunBytecode);
+    define(&["hardware", "systemInfo"], NativeKind::Hardware);
     define(&["httpRequest", "fetch"], NativeKind::HttpRequest);
     define(&["httpListen"], NativeKind::HttpListen);
     define(&["httpAccept"], NativeKind::HttpAccept);
@@ -321,6 +346,7 @@ pub fn install(globals: &Env) {
     define(&["gfxCircle"], NativeKind::GfxCircle);
     define(&["gfxFillCircle"], NativeKind::GfxFillCircle);
     define(&["gfxSave"], NativeKind::GfxSave);
+    define(&["imageDecode", "decodeImage"], NativeKind::ImageDecode);
 
     define(&["copyFile", "cp"], NativeKind::CopyFile);
     define(&["exePath", "executablePath"], NativeKind::ExePath);
@@ -358,6 +384,26 @@ pub fn install(globals: &Env) {
     define(&["uiTheme"], NativeKind::UiTheme);
     define(&["uiPanel"], NativeKind::UiPanel);
     define(&["uiCanvas"], NativeKind::UiCanvas);
+    define(&["uiWebview"], NativeKind::UiWebview);
+    define(&["uiWebviewNavigate"], NativeKind::UiWebviewNavigate);
+    define(&["uiWebviewHtml"], NativeKind::UiWebviewHtml);
+    define(&["uiWebviewEval"], NativeKind::UiWebviewEval);
+    define(&["uiWebviewUrl"], NativeKind::UiWebviewUrl);
+    define(&["uiWebviewTitle"], NativeKind::UiWebviewTitle);
+    define(&["uiWebviewReady"], NativeKind::UiWebviewReady);
+    define(&["uiWebviewReload"], NativeKind::UiWebviewReload);
+    define(&["uiWebviewBack"], NativeKind::UiWebviewBack);
+    define(&["uiWebviewForward"], NativeKind::UiWebviewForward);
+    define(&["uiWebviewStop"], NativeKind::UiWebviewStop);
+    define(&["uiWebviewFocus"], NativeKind::UiWebviewFocus);
+    define(&["uiWebviewMessages"], NativeKind::UiWebviewMessages);
+    define(&["micDevices", "microphoneDevices"], NativeKind::MicDevices);
+    define(&["micStart"], NativeKind::MicStart);
+    define(&["micStop"], NativeKind::MicStop);
+    define(&["micLevel"], NativeKind::MicLevel);
+    define(&["micTime"], NativeKind::MicTime);
+    define(&["micState"], NativeKind::MicState);
+    define(&["micCancel"], NativeKind::MicCancel);
     define(&["uiStyle"], NativeKind::UiStyle);
     define(&["uiSetFont"], NativeKind::UiSetFont);
     define(&["uiMove"], NativeKind::UiMove);
@@ -459,7 +505,13 @@ pub fn call(
         Len => {
             exact(name, &args, 1)?;
             match &args[0] {
-                Value::String(text) => Ok(Value::Number(text.chars().count() as f64)),
+                Value::String(text) => {
+                    if text.is_ascii() {
+                        Ok(Value::Number(text.len() as f64))
+                    } else {
+                        Ok(Value::Number(text.chars().count() as f64))
+                    }
+                }
                 Value::List(list) => Ok(Value::Number(list.borrow().len() as f64)),
                 Value::Map(map) => Ok(Value::Number(map.borrow().len() as f64)),
                 other => Err(expected(name, "a string, list or map", other)),
@@ -759,6 +811,11 @@ pub fn call(
             };
             match &args[0] {
                 Value::String(text) => {
+                    // ASCII strings (the common case) can be sliced by byte.
+                    if text.is_ascii() {
+                        let (start, end) = slice_bounds(text.len(), start, end);
+                        return Ok(Value::string(text[start..end].to_string()));
+                    }
                     let chars: Vec<char> = text.chars().collect();
                     let (start, end) = slice_bounds(chars.len(), start, end);
                     Ok(Value::string(chars[start..end].iter().collect::<String>()))
@@ -1344,9 +1401,88 @@ pub fn call(
                 Value::Function(function) => {
                     let compiled = crate::native::compile(function)
                         .map_err(|message| error(format!("'{}': {}", name, message)))?;
-                    Ok(Value::Jit(Rc::new(compiled)))
+                    Ok(Value::Jit(compiled))
                 }
                 other => Err(expected(name, "a function", other)),
+            }
+        }
+        Hardware => {
+            exact(name, &args, 0)?;
+            Ok(crate::hardware::info())
+        }
+        RunBytecode => {
+            if args.is_empty() || args.len() > 2 {
+                return Err(error(format!(
+                    "'{}' expects 1 or 2 arguments (chunk, options?), got {}",
+                    name,
+                    args.len()
+                )));
+            }
+            let chunk = crate::vm::chunk_from_value(&args[0])
+                .map_err(|message| error(format!("'{}': {}", name, message)))?;
+            // The options map lets a compiler give the compiled program its
+            // own script path (for import) and arguments (for args()).
+            let saved_script = interp.script.clone();
+            let saved_args = interp.args.clone();
+            if let Some(options) = args.get(1) {
+                match options {
+                    Value::Map(map) => {
+                        let map = map.borrow();
+                        if let Some(Value::String(script)) = map.get("script") {
+                            interp.script = Some((**script).clone());
+                        }
+                        if let Some(value) = map.get("args") {
+                            let items = match value {
+                                Value::List(items) => items.borrow().clone(),
+                                other => {
+                                    return Err(expected(name, "a list of argument strings", other))
+                                }
+                            };
+                            let mut arguments = Vec::new();
+                            for item in &items {
+                                match item {
+                                    Value::String(text) => arguments.push((**text).clone()),
+                                    other => {
+                                        return Err(expected(
+                                            name,
+                                            "a list of argument strings",
+                                            other,
+                                        ))
+                                    }
+                                }
+                            }
+                            interp.args = arguments;
+                        }
+                    }
+                    other => return Err(expected(name, "an options map", other)),
+                }
+            }
+            // A fresh child of the globals keeps the compiled program's
+            // top-level declarations away from the compiler's own globals.
+            let env = Env::child(&interp.globals);
+            let result = crate::vm::run(interp, chunk, env, true);
+            let script = interp.script.clone();
+            interp.script = saved_script;
+            interp.args = saved_args;
+            match result {
+                Ok(value) => Ok(value),
+                Err(error) => match error.kind {
+                    crate::error::ErrorKind::Exit(_) => Err(error),
+                    _ => {
+                        // Report the compiled program's error against its own
+                        // source, not the compiler that is running it.
+                        if let Some(path) = &script {
+                            if let Ok(source) = std::fs::read_to_string(path) {
+                                eprint!(
+                                    "{}",
+                                    crate::error::render_error(&error, path, &source)
+                                );
+                                return Err(crate::error::GoonError::exit(1));
+                            }
+                        }
+                        Err(error)
+                    }
+                },
             }
         }
         HttpRequest => {
@@ -1507,6 +1643,30 @@ pub fn call(
             let path = string_arg(name, &args, 1)?;
             save_canvas(&c.borrow(), &path).map_err(|e| error(format!("'{}': {}", name, e)))?;
             Ok(Value::Nil)
+        }
+        ImageDecode => {
+            exact(name, &args, 1)?;
+            let bytes = bytes_arg(name, &args, 0)?;
+            // No native codec (other platforms) or unrecognised data: nil lets
+            // the pure GOON decoders take over.
+            let Ok(decoded) = crate::image::decode(&bytes) else {
+                return Ok(Value::Nil);
+            };
+            let mut pixels = Vec::with_capacity(decoded.width * decoded.height);
+            for pixel in decoded.pixels.chunks_exact(4) {
+                pixels.push(Value::list(vec![
+                    Value::Number(pixel[0] as f64),
+                    Value::Number(pixel[1] as f64),
+                    Value::Number(pixel[2] as f64),
+                    Value::Number(pixel[3] as f64),
+                ]));
+            }
+            let mut result = crate::value::MapData::new();
+            result.set("width".to_string(), Value::Number(decoded.width as f64));
+            result.set("height".to_string(), Value::Number(decoded.height as f64));
+            result.set("frames".to_string(), Value::Number(decoded.frames as f64));
+            result.set("pixels".to_string(), Value::list(pixels));
+            Ok(Value::map(result))
         }
         CopyFile => {
             exact(name, &args, 2)?;
@@ -1726,28 +1886,27 @@ pub fn call(
         Import => {
             exact(name, &args, 1)?;
             let requested = string_arg(name, &args, 0)?;
-            let path = resolve_module_path(&requested, interp)?;
-            let key = path.to_string_lossy().into_owned();
+            let resolved = resolve_module(&requested, interp)?;
+            let key = resolved.key.clone();
             if let Some((_, exports)) = interp.loaded_modules.iter().find(|(k, _)| *k == key) {
                 return Ok(exports.clone());
             }
             if interp.loading_modules.contains(&key) {
                 return Err(error(format!("circular import detected: '{}'", key)));
             }
-            let source = fs::read_to_string(&path).map_err(|problem| {
-                error(format!(
-                    "cannot read module '{}': {}",
-                    path.display(),
-                    problem
-                ))
-            })?;
+            let source = resolved.source;
             let mut program = crate::parser::parse_source(&source).map_err(|error| {
-                error.with_hint(format!("while importing '{}'", path.display()))
+                error.with_hint(format!("while importing '{}'", key))
             })?;
             crate::resolver::Resolver::resolve_module(&mut program, interp.globals.visible_names());
             interp.loading_modules.push(key.clone());
             let module_env = Env::child(&interp.globals);
+            let saved_script = interp.script.clone();
+            interp.script = Some(resolved.origin.display());
+            MODULE_STACK.with(|stack| stack.borrow_mut().push(resolved.origin));
             let result = interp.run_in_vm(&program, &module_env);
+            MODULE_STACK.with(|stack| stack.borrow_mut().pop());
+            interp.script = saved_script;
             interp.loading_modules.pop();
             result?;
 
@@ -1903,6 +2062,217 @@ pub fn call(
             let handle = crate::ui::add_canvas(parent, x, y, width, height)
                 .map_err(|e| error(format!("'{}': {}", name, e)))?;
             Ok(Value::Number(handle as f64))
+        }
+        UiWebview => {
+            if args.len() < 5 || args.len() > 6 {
+                return Err(error(format!(
+                    "'{}' expects 5 or 6 arguments (parent, x, y, width, height, background?)",
+                    name
+                )));
+            }
+            let parent = ui_handle(name, &args, 0)?;
+            let x = coordinate_arg(name, &args, 1)?;
+            let y = coordinate_arg(name, &args, 2)?;
+            let width = coordinate_arg(name, &args, 3)?;
+            let height = coordinate_arg(name, &args, 4)?;
+            let background = match args.get(5) {
+                None | Some(Value::Nil) => 0x00FF_FFFF,
+                Some(value) => {
+                    let (r, g, b, _) = parse_color(name, value)?;
+                    ((r as u32) << 16) | ((g as u32) << 8) | b as u32
+                }
+            };
+            let handle = crate::ui::webview(parent, x, y, width, height, background)
+                .map_err(|e| error(format!("'{}': {}", name, e)))?;
+            Ok(Value::Number(handle as f64))
+        }
+        UiWebviewNavigate => {
+            exact(name, &args, 2)?;
+            let handle = ui_handle(name, &args, 0)?;
+            let target = string_arg(name, &args, 1)?;
+            crate::ui::webview_navigate(handle, &target)
+                .map_err(|e| error(format!("'{}': {}", name, e)))?;
+            Ok(Value::Nil)
+        }
+        UiWebviewHtml => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(error(format!(
+                    "'{}' expects 2 or 3 arguments (view, html, base?)",
+                    name
+                )));
+            }
+            let handle = ui_handle(name, &args, 0)?;
+            let html = string_arg(name, &args, 1)?;
+            let base = match args.get(2) {
+                None | Some(Value::Nil) => None,
+                Some(Value::String(text)) => Some((**text).clone()),
+                Some(other) => return Err(expected(name, "a string or nil", other)),
+            };
+            crate::ui::webview_html(handle, &html, base.as_deref())
+                .map_err(|e| error(format!("'{}': {}", name, e)))?;
+            Ok(Value::Nil)
+        }
+        UiWebviewEval => {
+            exact(name, &args, 2)?;
+            let handle = ui_handle(name, &args, 0)?;
+            let script = string_arg(name, &args, 1)?;
+            Ok(match crate::ui::webview_eval(handle, &script) {
+                Some(text) => Value::string(text),
+                None => Value::Nil,
+            })
+        }
+        UiWebviewUrl => {
+            exact(name, &args, 1)?;
+            let handle = ui_handle(name, &args, 0)?;
+            Ok(match crate::ui::webview_url(handle) {
+                Some(text) => Value::string(text),
+                None => Value::Nil,
+            })
+        }
+        UiWebviewTitle => {
+            exact(name, &args, 1)?;
+            let handle = ui_handle(name, &args, 0)?;
+            Ok(match crate::ui::webview_title(handle) {
+                Some(text) => Value::string(text),
+                None => Value::Nil,
+            })
+        }
+        UiWebviewReady => {
+            exact(name, &args, 1)?;
+            let handle = ui_handle(name, &args, 0)?;
+            Ok(Value::Bool(crate::ui::webview_ready(handle)))
+        }
+        UiWebviewReload => {
+            exact(name, &args, 1)?;
+            let handle = ui_handle(name, &args, 0)?;
+            crate::ui::webview_reload(handle)
+                .map_err(|e| error(format!("'{}': {}", name, e)))?;
+            Ok(Value::Nil)
+        }
+        UiWebviewBack => {
+            exact(name, &args, 1)?;
+            let handle = ui_handle(name, &args, 0)?;
+            crate::ui::webview_back(handle).map_err(|e| error(format!("'{}': {}", name, e)))?;
+            Ok(Value::Nil)
+        }
+        UiWebviewForward => {
+            exact(name, &args, 1)?;
+            let handle = ui_handle(name, &args, 0)?;
+            crate::ui::webview_forward(handle)
+                .map_err(|e| error(format!("'{}': {}", name, e)))?;
+            Ok(Value::Nil)
+        }
+        UiWebviewStop => {
+            exact(name, &args, 1)?;
+            let handle = ui_handle(name, &args, 0)?;
+            crate::ui::webview_stop(handle).map_err(|e| error(format!("'{}': {}", name, e)))?;
+            Ok(Value::Nil)
+        }
+        UiWebviewFocus => {
+            exact(name, &args, 1)?;
+            let handle = ui_handle(name, &args, 0)?;
+            crate::ui::webview_focus(handle);
+            Ok(Value::Nil)
+        }
+        UiWebviewMessages => {
+            exact(name, &args, 1)?;
+            let handle = ui_handle(name, &args, 0)?;
+            match crate::ui::webview_messages(handle) {
+                Some(messages) => Ok(Value::list(
+                    messages.into_iter().map(Value::string).collect(),
+                )),
+                None => Ok(Value::Nil),
+            }
+        }
+        MicDevices => {
+            exact(name, &args, 0)?;
+            Ok(crate::hardware::input_audio_devices())
+        }
+        MicStart => {
+            if args.len() > 1 {
+                return Err(error(format!(
+                    "'{}' expects 0 or 1 argument (options?), got {}",
+                    name,
+                    args.len()
+                )));
+            }
+            let mut device = None;
+            let mut sample_rate = 44100u32;
+            let mut channels = 1u16;
+            let mut seconds = 10.0f64;
+            match args.first() {
+                None | Some(Value::Nil) => {}
+                Some(Value::Map(map)) => {
+                    let map = map.borrow();
+                    if let Some(value) = map_get(&map, &["device"]) {
+                        let index = integer_value(name, value)?;
+                        if index < 0 || index > u32::MAX as i64 {
+                            return Err(error(format!(
+                                "'{}': device must be an index from 0, got {}",
+                                name, index
+                            )));
+                        }
+                        device = Some(index as u32);
+                    }
+                    if let Some(value) = map_get(&map, &["sampleRate", "sample_rate"]) {
+                        let rate = integer_value(name, value)?;
+                        if !(8000..=192000).contains(&rate) {
+                            return Err(error(format!(
+                                "'{}': sampleRate must be between 8000 and 192000, got {}",
+                                name, rate
+                            )));
+                        }
+                        sample_rate = rate as u32;
+                    }
+                    if let Some(value) = map_get(&map, &["channels"]) {
+                        let count = integer_value(name, value)?;
+                        if !(1..=8).contains(&count) {
+                            return Err(error(format!(
+                                "'{}': channels must be between 1 and 8, got {}",
+                                name, count
+                            )));
+                        }
+                        channels = count as u16;
+                    }
+                    if let Some(value) = map_get(&map, &["seconds", "duration"]) {
+                        seconds = number_value(name, value)?;
+                    }
+                }
+                Some(other) => return Err(expected(name, "an options map or nil", other)),
+            }
+            let handle = crate::microphone::start(device, sample_rate, channels, seconds)
+                .map_err(|e| error(format!("'{}': {}", name, e)))?;
+            Ok(Value::Number(handle as f64))
+        }
+        MicStop => {
+            exact(name, &args, 1)?;
+            let handle = recorder_handle(name, &args, 0)?;
+            crate::microphone::stop(handle).map_err(|e| error(format!("'{}': {}", name, e)))
+        }
+        MicLevel => {
+            exact(name, &args, 1)?;
+            let handle = recorder_handle(name, &args, 0)?;
+            let level = crate::microphone::level(handle)
+                .map_err(|e| error(format!("'{}': {}", name, e)))?;
+            Ok(Value::Number(level))
+        }
+        MicTime => {
+            exact(name, &args, 1)?;
+            let handle = recorder_handle(name, &args, 0)?;
+            let seconds =
+                crate::microphone::time(handle).map_err(|e| error(format!("'{}': {}", name, e)))?;
+            Ok(Value::Number(seconds))
+        }
+        MicState => {
+            exact(name, &args, 1)?;
+            let handle = recorder_handle(name, &args, 0)?;
+            crate::microphone::state(handle).map_err(|e| error(format!("'{}': {}", name, e)))
+        }
+        MicCancel => {
+            exact(name, &args, 1)?;
+            let handle = recorder_handle(name, &args, 0)?;
+            crate::microphone::cancel(handle).map_err(|e| error(format!("'{}': {}", name, e)))?;
+            Ok(Value::Nil)
         }
         UiStyle => {
             exact(name, &args, 2)?;
@@ -2368,7 +2738,11 @@ fn required_permissions(kind: NativeKind) -> u32 {
         | UiMaximize | UiRestore | UiContentSize | UiScreenSize | UiDpi | UiChooseFile
         | UiSaveFile | UiSetClipboard | UiGetClipboard | UiDrawClear | UiFillRect | UiDrawRect
         | UiFillRoundRect | UiDrawRoundRect | UiDrawLine | UiDrawCircle | UiFillCircle
-        | UiDrawEllipse | UiFillEllipse | UiDrawText | UiTextSize | UiDrawGradient => UI,
+        | UiDrawEllipse | UiFillEllipse | UiDrawText | UiTextSize | UiDrawGradient | UiWebview
+        | UiWebviewNavigate | UiWebviewHtml | UiWebviewEval | UiWebviewUrl | UiWebviewTitle
+        | UiWebviewReady | UiWebviewReload | UiWebviewBack | UiWebviewForward | UiWebviewStop
+        | UiWebviewFocus | UiWebviewMessages | MicDevices | MicStart | MicStop | MicLevel
+        | MicTime | MicState | MicCancel => UI,
         UiDrawImage => UI | FS_READ,
         UiOpenUrl => UI | PROCESS,
         Clock => CLOCK,
@@ -2424,18 +2798,122 @@ fn ring_hint(current: &Permissions) -> String {
 ///
 /// Explicit paths are tried as given; bare names are searched next to the
 /// running script, in the current directory, and in a `lib/` folder of each.
-fn resolve_module_path(requested: &str, interp: &Interpreter) -> Result<PathBuf, GoonError> {
+/// Where a module came from: a file on disk or the executable's bundle.
+#[derive(Clone)]
+enum ModuleOrigin {
+    File(PathBuf),
+    Bundle(String),
+}
+
+impl ModuleOrigin {
+    fn display(&self) -> String {
+        match self {
+            ModuleOrigin::File(path) => path.to_string_lossy().into_owned(),
+            ModuleOrigin::Bundle(path) => path.clone(),
+        }
+    }
+}
+
+struct ResolvedModule {
+    key: String,
+    source: String,
+    origin: ModuleOrigin,
+}
+
+thread_local! {
+    /// Modules currently executing, innermost last. Relative imports resolve
+    /// against the innermost module.
+    static MODULE_STACK: RefCell<Vec<ModuleOrigin>> = RefCell::new(Vec::new());
+}
+
+/// Normalizes a module path to forward slashes without `.` or `..` parts.
+fn normalize_module_path(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+fn module_names(requested: &str) -> Vec<String> {
+    let mut names = vec![requested.to_string()];
+    if !requested.ends_with(".goon") {
+        names.push(format!("{}.goon", requested));
+        names.push(format!("{}/index.goon", requested.trim_end_matches('/')));
+    }
+    if !requested.starts_with("lib/") && !requested.starts_with("lib\\") {
+        names.push(format!("lib/{}.goon", requested));
+        names.push(format!("lib/{}", requested));
+    }
+    names
+}
+
+fn bundle_module(path: &str) -> Option<String> {
+    let modules = crate::wrap::embedded_modules()?;
+    let path = normalize_module_path(path);
+    modules
+        .iter()
+        .find(|module| normalize_module_path(&module.path) == path)
+        .map(|module| module.source.clone())
+}
+
+fn resolve_module(requested: &str, interp: &Interpreter) -> Result<ResolvedModule, GoonError> {
+    let names = module_names(requested);
+
+    // Modules bundled into the executable win, so a built project behaves
+    // the same wherever it runs.
+    if crate::wrap::embedded_modules().is_some() {
+        let base = MODULE_STACK.with(|stack| match stack.borrow().last() {
+            Some(ModuleOrigin::Bundle(path)) => Path::new(path)
+                .parent()
+                .map(|parent| parent.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default(),
+            _ => String::new(),
+        });
+        for name in &names {
+            let candidate = normalize_module_path(&format!("{}/{}", base, name));
+            if let Some(source) = bundle_module(&candidate) {
+                return Ok(ResolvedModule {
+                    key: format!("bundle:{}", candidate),
+                    source,
+                    origin: ModuleOrigin::Bundle(candidate),
+                });
+            }
+        }
+    }
+
     let direct = Path::new(requested);
     let mut candidates: Vec<PathBuf> = Vec::new();
-
     if direct.is_absolute() {
         candidates.push(direct.to_path_buf());
     } else {
         let mut bases: Vec<PathBuf> = Vec::new();
-        if let Some(script) = &interp.script {
-            if let Some(parent) = Path::new(script).parent() {
-                if !parent.as_os_str().is_empty() {
-                    bases.push(parent.to_path_buf());
+        // The module doing the import comes first.
+        let bundled = MODULE_STACK.with(|stack| {
+            let stack = stack.borrow();
+            match stack.last() {
+                Some(ModuleOrigin::File(path)) => {
+                    if let Some(parent) = path.parent() {
+                        bases.push(parent.to_path_buf());
+                    }
+                    false
+                }
+                Some(ModuleOrigin::Bundle(_)) => true,
+                None => false,
+            }
+        });
+        if !bundled {
+            if let Some(script) = &interp.script {
+                if let Some(parent) = Path::new(script).parent() {
+                    if !parent.as_os_str().is_empty() {
+                        bases.push(parent.to_path_buf());
+                    }
                 }
             }
         }
@@ -2447,16 +2925,6 @@ fn resolve_module_path(requested: &str, interp: &Interpreter) -> Result<PathBuf,
                 bases.push(parent.to_path_buf());
             }
         }
-
-        let mut names = vec![requested.to_string()];
-        if !requested.ends_with(".goon") {
-            names.push(format!("{}.goon", requested));
-        }
-        if !requested.starts_with("lib/") && !requested.starts_with("lib\\") {
-            names.push(format!("lib/{}.goon", requested));
-            names.push(format!("lib/{}", requested));
-        }
-
         for base in bases {
             for name in &names {
                 candidates.push(base.join(name));
@@ -2465,13 +2933,37 @@ fn resolve_module_path(requested: &str, interp: &Interpreter) -> Result<PathBuf,
     }
 
     for candidate in &candidates {
-        if candidate.is_file() {
-            return Ok(fs::canonicalize(candidate).unwrap_or_else(|_| candidate.clone()));
+        let file = if candidate.is_file() {
+            Some(candidate.clone())
+        } else if candidate.is_dir() {
+            let index = candidate.join("index.goon");
+            if index.is_file() {
+                Some(index)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(file) = file {
+            let source = fs::read_to_string(&file).map_err(|problem| {
+                error(format!(
+                    "cannot read module '{}': {}",
+                    file.display(),
+                    problem
+                ))
+            })?;
+            let path = fs::canonicalize(&file).unwrap_or(file);
+            return Ok(ResolvedModule {
+                key: path.to_string_lossy().into_owned(),
+                source,
+                origin: ModuleOrigin::File(path),
+            });
         }
     }
     Err(
         error(format!("module not found: '{}'", requested)).with_hint(
-            "modules are searched next to the script, in the current directory, and in lib/",
+            "modules are searched next to the importing module and the script, in the current directory, in lib/, and in the executable bundle",
         ),
     )
 }
@@ -2515,6 +3007,38 @@ fn string_arg(name: &str, args: &[Value], index: usize) -> Result<String, GoonEr
     match args.get(index) {
         Some(Value::String(text)) => Ok((**text).clone()),
         Some(other) => Err(expected(name, "a string", other)),
+        None => Err(error(format!("'{}' is missing an argument", name))),
+    }
+}
+
+fn bytes_arg(name: &str, args: &[Value], index: usize) -> Result<Vec<u8>, GoonError> {
+    match args.get(index) {
+        Some(Value::String(text)) => Ok(text.as_bytes().to_vec()),
+        Some(Value::List(list)) => {
+            let list = list.borrow();
+            let mut bytes = Vec::with_capacity(list.len());
+            for (position, value) in list.iter().enumerate() {
+                match value {
+                    Value::Number(number)
+                        if number.is_finite()
+                            && number.fract() == 0.0
+                            && (0.0..=255.0).contains(number) =>
+                    {
+                        bytes.push(*number as u8)
+                    }
+                    other => {
+                        return Err(error(format!(
+                            "'{}' expects byte {} to be an integer from 0 to 255, got {}",
+                            name,
+                            position,
+                            format_value(other)
+                        )))
+                    }
+                }
+            }
+            Ok(bytes)
+        }
+        Some(other) => Err(expected(name, "a string or a byte list", other)),
         None => Err(error(format!("'{}' is missing an argument", name))),
     }
 }
@@ -2571,6 +3095,17 @@ fn ui_handle(name: &str, args: &[Value], index: usize) -> Result<isize, GoonErro
         )));
     }
     Ok(value as isize)
+}
+
+fn recorder_handle(name: &str, args: &[Value], index: usize) -> Result<usize, GoonError> {
+    let value = integer_arg(name, args, index)?;
+    if value <= 0 || value as u64 > usize::MAX as u64 {
+        return Err(error(format!(
+            "'{}' expects a valid recorder handle, got {}",
+            name, value
+        )));
+    }
+    Ok(value as usize)
 }
 
 fn ui_place_args(
@@ -3581,12 +4116,14 @@ fn http_respond(name: &str, args: &[Value]) -> Result<Value, GoonError> {
     let mut status = 200i64;
     let mut headers: Vec<(String, String)> = Vec::new();
     let mut body = String::new();
+    let mut body_bytes: Option<Vec<u8>> = None;
     match &args[1] {
         Value::Nil => {
             status = 404;
             body = "Not Found".to_string();
         }
         Value::String(text) => body = (**text).clone(),
+        Value::List(_) => body_bytes = Some(http_body_bytes(name, &args[1])?),
         Value::Map(map) => {
             let map = map.borrow();
             if let Some(value) = map.get("status") {
@@ -3605,6 +4142,10 @@ fn http_respond(name: &str, args: &[Value]) -> Result<Value, GoonError> {
                 body = match value {
                     Value::String(text) => (**text).clone(),
                     Value::Nil => String::new(),
+                    Value::List(_) => {
+                        body_bytes = Some(http_body_bytes(name, value)?);
+                        String::new()
+                    }
                     other => json_stringify(other, false),
                 };
             }
@@ -3612,6 +4153,10 @@ fn http_respond(name: &str, args: &[Value]) -> Result<Value, GoonError> {
         other => body = format_value(other),
     }
     let code = status.clamp(100, 599) as u16;
+    let body_length = match &body_bytes {
+        Some(bytes) => bytes.len(),
+        None => body.len(),
+    };
 
     let has_header = |wanted: &str| {
         headers
@@ -3620,8 +4165,12 @@ fn http_respond(name: &str, args: &[Value]) -> Result<Value, GoonError> {
     };
     let no_body = method == "HEAD" || code == 204 || code == 304;
     let mut head = format!("HTTP/1.1 {} {}\r\n", code, http_status_text(code));
-    if !has_header("content-type") && !body.is_empty() {
-        head.push_str("Content-Type: text/plain; charset=utf-8\r\n");
+    if !has_header("content-type") && body_length > 0 {
+        if body_bytes.is_some() {
+            head.push_str("Content-Type: application/octet-stream\r\n");
+        } else {
+            head.push_str("Content-Type: text/plain; charset=utf-8\r\n");
+        }
     }
     for (key, value) in &headers {
         if key.eq_ignore_ascii_case("content-length")
@@ -3635,7 +4184,7 @@ fn http_respond(name: &str, args: &[Value]) -> Result<Value, GoonError> {
         head.push_str(&format!("{}: {}\r\n", clean_key, clean_value));
     }
     if code != 204 && code != 304 {
-        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        head.push_str(&format!("Content-Length: {}\r\n", body_length));
     }
     head.push_str("Connection: close\r\n\r\n");
 
@@ -3644,6 +4193,8 @@ fn http_respond(name: &str, args: &[Value]) -> Result<Value, GoonError> {
         .and_then(|_| {
             if no_body {
                 Ok(())
+            } else if let Some(bytes) = &body_bytes {
+                stream.write_all(bytes)
             } else {
                 stream.write_all(body.as_bytes())
             }
@@ -3651,6 +4202,40 @@ fn http_respond(name: &str, args: &[Value]) -> Result<Value, GoonError> {
         .and_then(|_| stream.flush())
         .map_err(|e| error(format!("'{}': cannot write the response: {}", name, e)))?;
     Ok(Value::Nil)
+}
+
+// Converts a GOON list of numbers to raw response bytes.
+fn http_body_bytes(name: &str, value: &Value) -> Result<Vec<u8>, GoonError> {
+    let list = match value {
+        Value::List(list) => list.borrow(),
+        other => {
+            return Err(error(format!(
+                "'{}' expects a byte list body, got {}",
+                name,
+                format_value(other)
+            )))
+        }
+    };
+    let mut bytes = Vec::with_capacity(list.len());
+    for item in list.iter() {
+        match item {
+            Value::Number(number)
+                if number.is_finite()
+                    && number.fract() == 0.0
+                    && (0.0..=255.0).contains(number) =>
+            {
+                bytes.push(*number as u8)
+            }
+            other => {
+                return Err(error(format!(
+                    "'{}' expects bytes 0-255 in the body, got {}",
+                    name,
+                    format_value(other)
+                )))
+            }
+        }
+    }
+    Ok(bytes)
 }
 
 fn http_close(name: &str, args: &[Value]) -> Result<Value, GoonError> {

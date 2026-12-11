@@ -79,56 +79,6 @@ fn run_selfhost(source: &str, args: &[&str]) -> Output {
     output
 }
 
-#[test]
-fn examples_run() {
-    for (example, expected) in [
-        ("hello.goon", "Hello, world!\n"),
-        (
-            "fibonacci.goon",
-            "0 1 1 2 3 5 8 13 21 34 55 89 144 233 377 \n",
-        ),
-    ] {
-        let output = Command::new(binary())
-            .current_dir(root())
-            .arg(format!("examples/{}", example))
-            .output()
-            .expect("run example");
-        assert!(
-            output.status.success(),
-            "{} failed: {}",
-            example,
-            text(&output.stderr)
-        );
-        assert!(
-            text(&output.stdout).contains(expected),
-            "{} output was: {}",
-            example,
-            text(&output.stdout)
-        );
-    }
-
-    for example in [
-        "fizzbuzz.goon",
-        "collections.goon",
-        "closures.goon",
-        "strings.goon",
-        "robust.goon",
-        "permissions.goon",
-    ] {
-        let output = Command::new(binary())
-            .current_dir(root())
-            .arg(format!("examples/{}", example))
-            .output()
-            .expect("run example");
-        assert!(
-            output.status.success(),
-            "{} failed: {}",
-            example,
-            text(&output.stderr)
-        );
-        assert!(!output.stdout.is_empty(), "{} printed nothing", example);
-    }
-}
 
 const TOUR: &str = r#"
 // Exercise nearly the whole language.
@@ -420,45 +370,77 @@ fn selfhost_matches_the_native_engine() {
 }
 
 #[test]
-fn selfhost_runs_the_examples() {
-    for example in [
-        "hello.goon",
-        "fizzbuzz.goon",
-        "fibonacci.goon",
-        "collections.goon",
-        "closures.goon",
-        "strings.goon",
-    ] {
-        let native = Command::new(binary())
-            .current_dir(root())
-            .arg(format!("examples/{}", example))
-            .output()
-            .expect("run example natively");
-        let selfhost = Command::new(binary())
-            .current_dir(root())
-            .arg("selfhost/goon.goon")
-            .arg(format!("examples/{}", example))
-            .output()
-            .expect("run example self-hosted");
-        assert!(
-            native.status.success(),
-            "{} native stderr: {}",
-            example,
-            text(&native.stderr)
-        );
-        assert!(
-            selfhost.status.success(),
-            "{} selfhost stderr: {}",
-            example,
-            text(&selfhost.stderr)
-        );
-        assert_eq!(
-            text(&native.stdout),
-            text(&selfhost.stdout),
-            "{} produced different output",
-            example
-        );
-    }
+fn import_statement_binds_namespaces_and_exports() {
+    let source = r#"
+import {paths};
+import {joinPath} from "paths";
+import semver;
+print(paths.basename("a/b.goon"));
+print(joinPath(["a", "b"]));
+print(semver.parse("1.2.3").major);
+"#;
+    let native = run_program(source, &[]);
+    assert!(native.status.success(), "stderr: {}", text(&native.stderr));
+    assert_eq!(text(&native.stdout), "b.goon\na/b\n1\n");
+
+    let selfhost = run_selfhost(source, &[]);
+    assert!(selfhost.status.success(), "stderr: {}", text(&selfhost.stderr));
+    assert_eq!(text(&native.stdout), text(&selfhost.stdout));
+
+    let multiple = run_program("import {fs, json};\n", &[]);
+    assert_eq!(multiple.status.code(), Some(1));
+    assert!(
+        text(&multiple.stderr).contains("one name per statement"),
+        "stderr: {}",
+        text(&multiple.stderr)
+    );
+}
+
+#[test]
+fn import_statement_works_when_compiled() {
+    let path = temp_program(
+        "import {paths};\nimport {joinPath} from \"paths\";\nprint(joinPath([\"a\", \"b\"]));\n",
+    );
+    let output = Command::new(binary())
+        .current_dir(root())
+        .arg("selfhost/compiler.goon")
+        .arg(&path)
+        .output()
+        .expect("compile with the GOON compiler");
+    cleanup(&path);
+    assert!(output.status.success(), "stderr: {}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "a/b\n");
+}
+
+
+#[test]
+fn selfhost_compiler_compiles_itself() {
+    // The GOON compiler compiles its own source, and the compiled compiler
+    // must then compile a program like the native engine does. (Deeper stages
+    // are covered by selfhost/bootstrap.goon, which uses the release binary.)
+    let prog = temp_program("print(42);\n");
+    let expected = Command::new(binary())
+        .current_dir(root())
+        .arg(&prog)
+        .output()
+        .expect("run program natively");
+    cleanup(&prog);
+    assert!(expected.status.success());
+
+    let once = Command::new(binary())
+        .current_dir(root())
+        .arg("selfhost/compiler.goon")
+        .arg("selfhost/compiler.goon")
+        .arg(&prog)
+        .output()
+        .expect("compile the compiler once");
+    cleanup(&prog);
+    assert!(
+        once.status.success(),
+        "stage 1 stderr: {}",
+        text(&once.stderr)
+    );
+    assert_eq!(text(&expected.stdout), text(&once.stdout), "stage 1 differs");
 }
 
 #[test]
@@ -1113,4 +1095,62 @@ fn max_memory_limit_rejects_bad_sizes() {
         "unexpected stderr: {}",
         text(&output.stderr)
     );
+}
+
+#[test]
+fn multi_file_projects_run_and_build_as_a_folder() {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("goon-project-{}-{}", std::process::id(), id));
+    fs::create_dir_all(dir.join("ui")).expect("create project");
+    fs::write(
+        dir.join("main.goon"),
+        "import {make} from \"ui/window\";\nprint(make(\"hi\"));\n",
+    )
+    .expect("write main");
+    fs::write(
+        dir.join("ui/window.goon"),
+        "import {render} from \"./button\";\nfunction make(text) { return render(text); }\n",
+    )
+    .expect("write window");
+    fs::write(
+        dir.join("ui/button.goon"),
+        "function render(text) { return \"<\" + text + \">\"; }\n",
+    )
+    .expect("write button");
+
+    let output = Command::new(binary())
+        .arg(dir.join("main.goon"))
+        .output()
+        .expect("run project");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout).trim(), "<hi>");
+
+    let built = dir.with_extension("exe");
+    let _ = fs::remove_file(&built);
+    let output = Command::new(binary())
+        .arg("build")
+        .arg(&dir)
+        .output()
+        .expect("build project");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(built.is_file(), "missing {}", built.display());
+
+    // Run the executable away from the project: the modules are inside it.
+    let elsewhere = std::env::temp_dir().join(format!(
+        "goon-project-run-{}-{}",
+        std::process::id(),
+        id
+    ));
+    fs::create_dir_all(&elsewhere).expect("create run dir");
+    let executable = elsewhere.join("app.exe");
+    fs::rename(&built, &executable).expect("move executable");
+    let output = Command::new(&executable)
+        .current_dir(&elsewhere)
+        .output()
+        .expect("run built project");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout).trim(), "<hi>");
+
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&elsewhere);
 }

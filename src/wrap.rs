@@ -14,12 +14,21 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// Footer magic marking an executable that carries an embedded program.
 pub const MAGIC: &[u8; 8] = b"GOONWRAP";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const FOOTER_SIZE: usize = 16; // payload length (u64) + magic (8)
 const HEADER_SIZE: usize = 20;
+
+/// A GOON module bundled with an embedded program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleFile {
+    /// Path relative to the project root, with forward slashes.
+    pub path: String,
+    pub source: String,
+}
 
 /// A GOON program embedded in an executable, with its default policy.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +37,8 @@ pub struct Payload {
     pub name: String,
     /// Program source.
     pub source: String,
+    /// Modules bundled with the program (empty for a single-file build).
+    pub modules: Vec<ModuleFile>,
     /// Starting privilege ring.
     pub ring: u8,
     /// Extra permission bits granted at startup.
@@ -40,7 +51,8 @@ impl Payload {
     pub fn encode(&self) -> Vec<u8> {
         let name = self.name.as_bytes();
         let source = self.source.as_bytes();
-        let mut bytes = Vec::with_capacity(HEADER_SIZE + name.len() + source.len());
+        let mut bytes =
+            Vec::with_capacity(HEADER_SIZE + name.len() + source.len() + 4);
         bytes.push(VERSION);
         bytes.push(self.ring);
         bytes.extend_from_slice(&0u16.to_le_bytes());
@@ -50,13 +62,23 @@ impl Payload {
         bytes.extend_from_slice(&(source.len() as u32).to_le_bytes());
         bytes.extend_from_slice(name);
         bytes.extend_from_slice(source);
+        bytes.extend_from_slice(&(self.modules.len() as u32).to_le_bytes());
+        for module in &self.modules {
+            let path = module.path.as_bytes();
+            let source = module.source.as_bytes();
+            bytes.extend_from_slice(&(path.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&(source.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(path);
+            bytes.extend_from_slice(source);
+        }
         bytes
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Payload> {
-        if bytes.len() < HEADER_SIZE || bytes[0] != VERSION {
+        if bytes.len() < HEADER_SIZE || bytes[0] == 0 || bytes[0] > VERSION {
             return None;
         }
+        let version = bytes[0];
         let ring = bytes[1];
         let allow = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
         let deny = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
@@ -64,13 +86,47 @@ impl Payload {
         let source_len = u32::from_le_bytes(bytes[16..20].try_into().ok()?) as usize;
         let name_start = HEADER_SIZE;
         let source_start = name_start.checked_add(name_len)?;
-        let end = source_start.checked_add(source_len)?;
-        if end != bytes.len() {
+        let mut position = source_start.checked_add(source_len)?;
+        if position > bytes.len() {
+            return None;
+        }
+        let name = String::from_utf8(bytes[name_start..source_start].to_vec()).ok()?;
+        let source = String::from_utf8(bytes[source_start..position].to_vec()).ok()?;
+        let mut modules = Vec::new();
+        if version >= 2 {
+            if position + 4 > bytes.len() {
+                return None;
+            }
+            let count = u32::from_le_bytes(bytes[position..position + 4].try_into().ok()?) as usize;
+            position += 4;
+            for _ in 0..count {
+                if position + 8 > bytes.len() {
+                    return None;
+                }
+                let path_len =
+                    u32::from_le_bytes(bytes[position..position + 4].try_into().ok()?) as usize;
+                let module_len =
+                    u32::from_le_bytes(bytes[position + 4..position + 8].try_into().ok()?) as usize;
+                position += 8;
+                let path_end = position.checked_add(path_len)?;
+                let source_end = path_end.checked_add(module_len)?;
+                if source_end > bytes.len() {
+                    return None;
+                }
+                modules.push(ModuleFile {
+                    path: String::from_utf8(bytes[position..path_end].to_vec()).ok()?,
+                    source: String::from_utf8(bytes[path_end..source_end].to_vec()).ok()?,
+                });
+                position = source_end;
+            }
+        }
+        if position != bytes.len() {
             return None;
         }
         Some(Payload {
-            name: String::from_utf8(bytes[name_start..source_start].to_vec()).ok()?,
-            source: String::from_utf8(bytes[source_start..end].to_vec()).ok()?,
+            name,
+            source,
+            modules,
             ring,
             allow,
             deny,
@@ -94,6 +150,20 @@ pub fn read_embedded() -> Option<Payload> {
     let exe = std::env::current_exe().ok()?;
     let bytes = fs::read(exe).ok()?;
     read_embedded_from(&bytes)
+}
+
+static EMBEDDED: OnceLock<Option<Payload>> = OnceLock::new();
+
+/// The payload of the running executable, read once and cached.
+pub fn embedded() -> Option<&'static Payload> {
+    EMBEDDED.get_or_init(read_embedded).as_ref()
+}
+
+/// The modules bundled with the running executable, if it is a project build.
+pub fn embedded_modules() -> Option<&'static [ModuleFile]> {
+    embedded()
+        .map(|payload| payload.modules.as_slice())
+        .filter(|modules| !modules.is_empty())
 }
 
 /// Read the payload embedded at the end of `bytes`.
@@ -428,4 +498,63 @@ pub fn write_package(destination: &Path, bytes: &[u8]) -> Result<(), String> {
     }
     fs::write(destination, bytes)
         .map_err(|problem| format!("cannot write '{}': {}", destination.display(), problem))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(modules: Vec<ModuleFile>) -> Payload {
+        Payload {
+            name: "main.goon".to_string(),
+            source: "print(1);".to_string(),
+            modules,
+            ring: 1,
+            allow: 4,
+            deny: 2,
+        }
+    }
+
+    #[test]
+    fn payload_round_trip_keeps_modules() {
+        let payload = sample(vec![
+            ModuleFile {
+                path: "ui/button.goon".to_string(),
+                source: "function render() { return 1; }".to_string(),
+            },
+            ModuleFile {
+                path: "models/user.goon".to_string(),
+                source: "let name = \"goon\";".to_string(),
+            },
+        ]);
+        let decoded = Payload::decode(&payload.encode()).expect("decode payload");
+        assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    fn version_one_payloads_still_decode() {
+        let name = b"program.goon";
+        let source = b"print(2);";
+        let mut bytes = vec![1u8, 1, 0, 0];
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(source.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(source);
+        let decoded = Payload::decode(&bytes).expect("decode v1 payload");
+        assert_eq!(decoded.name, "program.goon");
+        assert_eq!(decoded.source, "print(2);");
+        assert!(decoded.modules.is_empty());
+    }
+
+    #[test]
+    fn truncated_payloads_are_rejected() {
+        let payload = sample(vec![ModuleFile {
+            path: "a.goon".to_string(),
+            source: "let a = 1;".to_string(),
+        }]);
+        let bytes = payload.encode();
+        assert!(Payload::decode(&bytes[..bytes.len() - 1]).is_none());
+    }
 }

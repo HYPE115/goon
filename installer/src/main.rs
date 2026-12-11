@@ -12,6 +12,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Creates a command with no console window: this installer is a GUI program
 /// and every child's output is piped or redirected anyway.
 fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    // `mut` is only needed on Windows, where creation_flags takes &mut self.
+    #[allow(unused_mut)]
     let mut command = Command::new(program);
     #[cfg(windows)]
     {

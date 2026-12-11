@@ -1,17 +1,30 @@
 mod ast;
 mod builtins;
 mod error;
+mod hardware;
+#[cfg(windows)]
+mod image;
+#[cfg(not(windows))]
+#[path = "image_stub.rs"]
+mod image;
 mod interpreter;
 mod lexer;
 mod memory;
+mod microphone;
 mod native;
 mod parser;
 mod permissions;
 mod resolver;
 mod span;
 mod token;
+#[cfg(windows)]
+mod ui;
+#[cfg(not(windows))]
+#[path = "ui_stub.rs"]
 mod ui;
 mod value;
+#[cfg(windows)]
+mod webview;
 mod vm;
 mod wrap;
 
@@ -30,6 +43,12 @@ use crate::permissions::{Permissions, DEFAULT_RING, MAX_RING};
 use crate::value::{format_value, Value};
 
 fn main() {
+    // CEF helper (renderer, GPU, ...) processes must be handled on the main
+    // thread before GOON starts anything else.
+    #[cfg(windows)]
+    if let Some(code) = crate::webview::prepare_process() {
+        process::exit(code);
+    }
     // GOON programs are evaluated by a recursive tree-walking interpreter, and
     // the self-hosted interpreter nests that recursion once more. A generous
     // stack keeps deeply recursive GOON programs (for example the self-hosted
@@ -44,6 +63,9 @@ fn main() {
 }
 
 fn run_cli() -> i32 {
+    // Shuts CEF down when the CLI returns (on this same thread).
+    #[cfg(windows)]
+    let _webview_guard = crate::webview::shutdown_guard();
     let args: Vec<String> = env::args().skip(1).collect();
 
     // A wrapped executable carries its program at the end of the file. Every
@@ -420,14 +442,36 @@ fn wrap_cmd(args: &[String]) -> i32 {
     let path = match &options.file {
         Some(path) => path.clone(),
         None => {
-            eprintln!("usage: goon wrap <file.goon> [-o output] [--format exe|iso|zip]");
+            eprintln!("usage: goon wrap <file.goon|folder> [-o output] [--format exe|iso|zip]");
             return 2;
         }
     };
-    let source = match fs::read_to_string(&path) {
+    let input = Path::new(&path);
+    let original = path.clone();
+    let project = if input.is_dir() {
+        Some(input.to_path_buf())
+    } else {
+        None
+    };
+    let entry = match &project {
+        Some(root) => {
+            let main = root.join("main.goon");
+            if !main.is_file() {
+                eprintln!(
+                    "goon: '{}' is a folder without a main.goon entry point",
+                    root.display()
+                );
+                return 2;
+            }
+            main
+        }
+        None => input.to_path_buf(),
+    };
+    let path = entry.to_string_lossy().into_owned();
+    let source = match fs::read_to_string(&entry) {
         Ok(source) => source,
         Err(problem) => {
-            eprintln!("goon: cannot read '{}': {}", path, problem);
+            eprintln!("goon: cannot read '{}': {}", entry.display(), problem);
             return 1;
         }
     };
@@ -435,8 +479,18 @@ fn wrap_cmd(args: &[String]) -> i32 {
         eprint!("{}", render_error(&error, &path, &source));
         return 1;
     }
+    let modules = match &project {
+        Some(root) => match collect_project_modules(root) {
+            Ok(modules) => modules,
+            Err(message) => {
+                eprintln!("goon: {}", message);
+                return 1;
+            }
+        },
+        None => Vec::new(),
+    };
 
-    let name = Path::new(&path)
+    let name = entry
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("program.goon")
@@ -444,6 +498,7 @@ fn wrap_cmd(args: &[String]) -> i32 {
     let payload = wrap::Payload {
         name: name.clone(),
         source,
+        modules,
         ring: options.ring,
         allow: options.allow,
         deny: options.deny,
@@ -460,7 +515,7 @@ fn wrap_cmd(args: &[String]) -> i32 {
         .output
         .as_deref()
         .map(PathBuf::from)
-        .unwrap_or_else(|| default_wrap_output(&path, &options.format));
+        .unwrap_or_else(|| default_wrap_output(&original, &options.format));
 
     let result = match options.format.as_str() {
         "exe" => wrap::executable(&base, &payload, options.gui)
@@ -473,20 +528,33 @@ fn wrap_cmd(args: &[String]) -> i32 {
                     .and_then(|value| value.to_str())
                     .unwrap_or("program")
                     .to_string();
-                let files = vec![
-                    wrap::PackageFile {
-                        name: format!("{}.exe", stem),
-                        data: bytes,
-                    },
-                    wrap::PackageFile {
-                        name: name.clone(),
-                        data: payload.source.clone().into_bytes(),
-                    },
-                    wrap::PackageFile {
-                        name: "README.TXT".to_string(),
-                        data: package_readme(&payload).into_bytes(),
-                    },
-                ];
+                let files = {
+                    let mut files = vec![
+                        wrap::PackageFile {
+                            name: format!("{}.exe", stem),
+                            data: bytes,
+                        },
+                        wrap::PackageFile {
+                            name: name.clone(),
+                            data: payload.source.clone().into_bytes(),
+                        },
+                        wrap::PackageFile {
+                            name: "README.TXT".to_string(),
+                            data: package_readme(&payload).into_bytes(),
+                        },
+                    ];
+                    // A ZIP keeps the project layout; the ISO image has a flat
+                    // root directory, so the executable carries the modules.
+                    if options.format == "zip" {
+                        for module in &payload.modules {
+                            files.push(wrap::PackageFile {
+                                name: module.path.clone(),
+                                data: module.source.clone().into_bytes(),
+                            });
+                        }
+                    }
+                    files
+                };
                 let image = if options.format == "iso" {
                     wrap::iso_image(&stem, &files)
                 } else {
@@ -508,6 +576,48 @@ fn wrap_cmd(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+fn collect_project_modules(root: &Path) -> Result<Vec<wrap::ModuleFile>, String> {
+    fn walk(
+        directory: &Path,
+        root: &Path,
+        modules: &mut Vec<wrap::ModuleFile>,
+    ) -> Result<(), String> {
+        let entries = fs::read_dir(directory)
+            .map_err(|problem| format!("cannot read '{}': {}", directory.display(), problem))?;
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        for path in paths {
+            let name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("");
+            if path.is_dir() {
+                if name.starts_with('.') {
+                    continue;
+                }
+                walk(&path, root, modules)?;
+            } else if path.extension().and_then(|value| value.to_str()) == Some("goon") {
+                let source = fs::read_to_string(&path)
+                    .map_err(|problem| format!("cannot read '{}': {}", path.display(), problem))?;
+                let relative = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                modules.push(wrap::ModuleFile {
+                    path: relative,
+                    source,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    let mut modules = Vec::new();
+    walk(root, root, &mut modules)?;
+    Ok(modules)
 }
 
 fn run_file(args: &[String]) -> i32 {
@@ -1195,9 +1305,11 @@ fn print_run_help() {
 
 fn print_wrap_help() {
     println!(
-        "Usage: goon wrap <file.goon> [options]\n\
+        "Usage: goon wrap <file.goon|folder> [options]\n\
          \n\
          Package a GOON program so it runs without a GOON installation.\n\
+         A folder is a project: main.goon is the entry point and every .goon\n\
+         file under it is bundled, so imports keep working anywhere.\n\
          \n\
          Options:\n\
          \x20 -o, --output <path>       output file (default: next to the source)\n\
@@ -1217,6 +1329,7 @@ fn print_wrap_help() {
          \n\
          Examples:\n\
          \x20 goon wrap app.goon\n\
+         \x20 goon wrap myproject/ -o dist/myapp.exe\n\
          \x20 goon wrap app.goon -o dist/app.exe --ring 2 --deny net\n\
          \x20 goon wrap app.goon --format iso\n\
          \x20 goon wrap app.goon --gui -o app.exe"

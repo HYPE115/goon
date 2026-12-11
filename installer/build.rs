@@ -10,19 +10,57 @@ fn main() {
 
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
 
-    // binary
-    let exe = root.join("target/release/goon.exe");
+    // The compiler embedded in this installer must be the one built for the
+    // same target and profile: the x86 setup must carry 32-bit goon.exe, and
+    // the Linux setup must carry the ELF binary, not a Windows build.
+    let profile = env::var("PROFILE").unwrap();
+    let target = env::var("TARGET").unwrap();
+    let target_dir = match env::var("CARGO_TARGET_DIR") {
+        Ok(directory) => root.join(directory),
+        Err(_) => root.join("target"),
+    };
+    // Custom profiles (`release_linux`, `release_win32`) keep their directory
+    // name, but Cargo reports the inherited PROFILE ("release") to build
+    // scripts. OUT_DIR is the reliable source: <target>/<profile>/build/<pkg>/out.
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let profile_directory = out_dir
+        .ancestors()
+        .nth(4)
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| profile.clone());
+    // Cargo separates output by target triple only when --target is passed.
+    // The installer's own OUT_DIR tells us whether that happened.
+    let used_target_directory = out_dir
+        .components()
+        .any(|component| component.as_os_str() == target.as_str());
+    let mut directory = target_dir.clone();
+    if used_target_directory {
+        directory = directory.join(&target);
+    }
+    directory = directory.join(&profile_directory);
+    let binary_name = if target.contains("windows") {
+        "goon.exe"
+    } else {
+        "goon"
+    };
+    let exe = directory.join(binary_name);
     if !exe.exists() {
         panic!(
-            "Missing {}. Build goon first: cargo build --release",
-            exe.display()
+            "Missing {}. Build it first with the same target and profile:\n  \
+             cargo build --profile {} --target {}",
+            exe.display(),
+            profile,
+            target
         );
     }
-    files.push(("goon.exe".to_string(), fs::read(&exe).unwrap()));
+    files.push((binary_name.to_string(), fs::read(&exe).unwrap()));
 
     // shim
-    let cmd = "@echo off\r\n\"%~dp0goon.exe\" %*\r\n".as_bytes().to_vec();
-    files.push(("goon.cmd".to_string(), cmd));
+    if target.contains("windows") {
+        let cmd = "@echo off\r\n\"%~dp0goon.exe\" %*\r\n".as_bytes().to_vec();
+        files.push(("goon.cmd".to_string(), cmd));
+    }
 
     // .goon assets
     for dir in ["selfhost", "lib"] {
@@ -59,12 +97,10 @@ fn main() {
     }
 
     // Logo shown in the graphical installer and copied next to goon.exe.
-    // logo.bmp is the pre-rendered version so the window opens immediately.
-    for logo in ["logo.png", "logo.bmp"] {
-        let path = root.join(logo);
-        if path.exists() {
-            files.push((logo.to_string(), fs::read(&path).unwrap()));
-        }
+    // uiDrawImage decodes PNG natively, so no pre-rendered BMP is needed.
+    let path = root.join("logo.png");
+    if path.exists() {
+        files.push(("logo.png".to_string(), fs::read(&path).unwrap()));
     }
 
     // README
@@ -90,7 +126,6 @@ fn main() {
     println!("cargo:rerun-if-changed={}", root.join("selfhost").display());
     println!("cargo:rerun-if-changed={}", root.join("lib").display());
     println!("cargo:rerun-if-changed={}", root.join("logo.png").display());
-    println!("cargo:rerun-if-changed={}", root.join("logo.bmp").display());
     println!("cargo:rerun-if-changed={}", readme.display());
     println!("cargo:rerun-if-changed={}", goon_installer.display());
     println!("cargo:rerun-if-changed={}", update_checker.display());
