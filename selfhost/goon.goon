@@ -671,6 +671,10 @@ function parseStatement() {
   if (type == "{") {
     return parseBlock();
   }
+  if (type == "IDENT" and currentToken().value == "import" and
+      (tokenAt(1).type == "{" or tokenAt(1).type == "IDENT")) {
+    return parseImportStatement();
+  }
 
   let expression = parseAssignment();
   finishStatement();
@@ -682,6 +686,58 @@ function parseStatement() {
     expr: expression,
     line: expression.line,
     col: expression.col,
+  };
+}
+
+// `import paths;`, `import {paths};` and `import {joinPath} from "paths";`
+// desugar into the equivalent `let` binding of the import() builtin.
+function parseImportStatement() {
+  let keyword = currentToken();
+  tokenCursor += 1;
+  let name = nil;
+  if (check("{")) {
+    tokenCursor += 1;
+    name = expect("IDENT", "expected a name to import").value;
+    if (eat(",")) {
+      syntaxError(currentToken(), "import binds one name per statement");
+    }
+    expect("}", "expected '}' after the import name");
+  } else {
+    name = expect("IDENT", "expected a module name after 'import'").value;
+  }
+  let from = nil;
+  if (check("IDENT") and currentToken().value == "from") {
+    tokenCursor += 1;
+    from = expect("STRING", "expected a module name string after 'from'").value;
+  }
+  finishStatement();
+  let module = name;
+  if (from != nil) {
+    module = from;
+  }
+  let value = {
+    type: "Call",
+    callee: {type: "Ident", name: "import", line: keyword.line, col: keyword.col},
+    args: [{type: "Literal", value: module, line: keyword.line, col: keyword.col}],
+    line: keyword.line,
+    col: keyword.col,
+  };
+  if (from != nil) {
+    value = {
+      type: "Index",
+      object: value,
+      index: {type: "Literal", value: name, line: keyword.line, col: keyword.col},
+      line: keyword.line,
+      col: keyword.col,
+    };
+  }
+  return {
+    type: "Let",
+    name: name,
+    value: value,
+    mutable: true,
+    line: keyword.line,
+    col: keyword.col,
   };
 }
 
@@ -2242,6 +2298,8 @@ function installBuiltins(env) {
   natives["gfxCircle"] = makeNative("gfxCircle", function(args) { return gfxCircle(args[0], args[1], args[2], args[3], args[4]); });
   natives["gfxFillCircle"] = makeNative("gfxFillCircle", function(args) { return gfxFillCircle(args[0], args[1], args[2], args[3], args[4]); });
   natives["gfxSave"] = makeNative("gfxSave", function(args) { return gfxSave(args[0], args[1]); });
+  natives["imageDecode"] = makeNative("imageDecode", function(args) { return imageDecode(args[0]); });
+  natives["decodeImage"] = natives["imageDecode"];
 
   natives["uiWindow"] = makeNative("uiWindow", function(args) { return uiWindow(args[0], args[1], args[2]); });
   natives["uiLabel"] = makeNative("uiLabel", function(args) { return uiLabel(args[0], args[1], args[2], args[3], args[4], args[5]); });
@@ -2271,6 +2329,27 @@ function installBuiltins(env) {
   natives["uiTheme"] = makeNative("uiTheme", function(args) { return uiTheme(args[0], args[1]); });
   natives["uiPanel"] = makeNative("uiPanel", function(args) { return uiPanel(args[0], args[1], args[2], args[3], args[4], args[5]); });
   natives["uiCanvas"] = makeNative("uiCanvas", function(args) { return uiCanvas(args[0], args[1], args[2], args[3], args[4]); });
+  natives["uiWebview"] = makeNative("uiWebview", function(args) { if (len(args) >= 6) { return uiWebview(args[0], args[1], args[2], args[3], args[4], args[5]); } return uiWebview(args[0], args[1], args[2], args[3], args[4], nil); });
+  natives["uiWebviewNavigate"] = makeNative("uiWebviewNavigate", function(args) { return uiWebviewNavigate(args[0], args[1]); });
+  natives["uiWebviewHtml"] = makeNative("uiWebviewHtml", function(args) { if (len(args) >= 3) { return uiWebviewHtml(args[0], args[1], args[2]); } return uiWebviewHtml(args[0], args[1], nil); });
+  natives["uiWebviewEval"] = makeNative("uiWebviewEval", function(args) { return uiWebviewEval(args[0], args[1]); });
+  natives["uiWebviewUrl"] = makeNative("uiWebviewUrl", function(args) { return uiWebviewUrl(args[0]); });
+  natives["uiWebviewTitle"] = makeNative("uiWebviewTitle", function(args) { return uiWebviewTitle(args[0]); });
+  natives["uiWebviewReady"] = makeNative("uiWebviewReady", function(args) { return uiWebviewReady(args[0]); });
+  natives["uiWebviewReload"] = makeNative("uiWebviewReload", function(args) { return uiWebviewReload(args[0]); });
+  natives["uiWebviewBack"] = makeNative("uiWebviewBack", function(args) { return uiWebviewBack(args[0]); });
+  natives["uiWebviewForward"] = makeNative("uiWebviewForward", function(args) { return uiWebviewForward(args[0]); });
+  natives["uiWebviewStop"] = makeNative("uiWebviewStop", function(args) { return uiWebviewStop(args[0]); });
+  natives["uiWebviewFocus"] = makeNative("uiWebviewFocus", function(args) { return uiWebviewFocus(args[0]); });
+  natives["uiWebviewMessages"] = makeNative("uiWebviewMessages", function(args) { return uiWebviewMessages(args[0]); });
+  natives["micDevices"] = makeNative("micDevices", function(args) { return micDevices(); });
+  natives["microphoneDevices"] = natives["micDevices"];
+  natives["micStart"] = makeNative("micStart", function(args) { if (len(args) >= 1) { return micStart(args[0]); } return micStart(nil); });
+  natives["micStop"] = makeNative("micStop", function(args) { return micStop(args[0]); });
+  natives["micLevel"] = makeNative("micLevel", function(args) { return micLevel(args[0]); });
+  natives["micTime"] = makeNative("micTime", function(args) { return micTime(args[0]); });
+  natives["micState"] = makeNative("micState", function(args) { return micState(args[0]); });
+  natives["micCancel"] = makeNative("micCancel", function(args) { return micCancel(args[0]); });
   natives["uiStyle"] = makeNative("uiStyle", function(args) { return uiStyle(args[0], args[1]); });
   natives["uiSetFont"] = makeNative("uiSetFont", function(args) { if (len(args) == 3) { return uiSetFont(args[0], args[1], args[2]); } if (len(args) == 4) { return uiSetFont(args[0], args[1], args[2], args[3]); } return uiSetFont(args[0], args[1], args[2], args[3], args[4]); });
   natives["uiMove"] = makeNative("uiMove", function(args) { return uiMove(args[0], args[1], args[2], args[3], args[4]); });
@@ -2311,6 +2390,8 @@ function installBuiltins(env) {
   natives["pid"] = makeNative("pid", function(args) { return pid(); });
   natives["platform"] = makeNative("platform", function(args) { return platform(); });
   natives["memoryUsage"] = makeNative("memoryUsage", function(args) { return memoryUsage(); });
+  natives["hardware"] = makeNative("hardware", function(args) { return hardware(); });
+  natives["systemInfo"] = natives["hardware"];
 
   natives["exit"] = makeNative("exit", function(args) {
     if (len(args) == 0) { exit(0); }

@@ -4,12 +4,15 @@
 //   goon selfhost/bootstrap.goon              // a curated set of examples
 //   goon selfhost/bootstrap.goon a.goon b.goon
 //
-// Each file is run three ways:
+// Each file is run five ways:
 //   stage0: goon file                    (the native engine)
 //   stage1: goon selfhost/goon.goon file  (the GOON interpreter)
 //   stage2: goon selfhost/goon.goon selfhost/goon.goon file
 //                                        (the GOON interpreter running itself)
-// Stages 1 and 2 must print exactly what stage 0 prints and exit with the same
+//   compiler: goon selfhost/compiler.goon selfhost/compiler.goon file
+//                                        (the GOON compiler compiling itself)
+//   compiler2: ... one stage deeper      (the compiled compiler compiling itself)
+// Every stage must print exactly what stage 0 prints and exit with the same
 // status. Stage 2 is the "interpreter runs itself" proof; it is roughly 400x
 // slower than the native engine, so this script takes a few minutes.
 //
@@ -112,6 +115,7 @@ if (len(argv) == 0) {
 chdir(root);
 
 let engine = paths.joinPath([root, "selfhost", "goon.goon"]);
+let compiler = paths.joinPath([root, "selfhost", "compiler.goon"]);
 let exe = exePath();
 let failures = 0;
 for file in files {
@@ -124,8 +128,12 @@ for file in files {
   let native = _timed("stage0", exe, [file]);
   let once = _timed("stage1", exe, [engine, file]);
   let twice = _timed("stage2", exe, [engine, engine, file]);
+  let compiled = _timed("compiler", exe, [compiler, compiler, file]);
+  let compiledTwice = _timed("compiler2", exe, [compiler, compiler, compiler, file]);
   if (not _compare(paths.basename(file) + " stage1", native, once)) { failures += 1; }
   if (not _compare(paths.basename(file) + " stage2", native, twice)) { failures += 1; }
+  if (not _compare(paths.basename(file) + " compiler", native, compiled)) { failures += 1; }
+  if (not _compare(paths.basename(file) + " compiler2", native, compiledTwice)) { failures += 1; }
 }
 
 print("");

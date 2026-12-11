@@ -1,0 +1,1544 @@
+// ============================================================================
+//  GOON compiler, implemented in GOON
+// ----------------------------------------------------------------------------
+//  Stage 4 of the bootstrap: a compiler written in GOON. It reuses the lexer
+//  and parser of the self-hosted interpreter, lowers the AST to the native
+//  VM's bytecode (src/vm.rs) and hands the chunk to runBytecode().
+//
+//  Usage:
+//      goon selfhost/compiler.goon <file.goon>
+//
+//  The target program is compiled by THIS implementation and executed by the
+//  native stack VM, so the compiler can compile itself.
+// ============================================================================
+
+// ------------------------------- Globals ------------------------------------
+
+let sourceText = "";
+let position = 0;
+let lineNumber = 1;
+let columnNumber = 1;
+let currentFile = "<program>";
+let tokens = [];
+let tokenCursor = 0;
+
+const KEYWORDS = {
+  "let": "LET",
+  "const": "CONST",
+  "function": "FUNCTION",
+  "fn": "FUNCTION",
+  "func": "FUNCTION",
+  "if": "IF",
+  "else": "ELSE",
+  "while": "WHILE",
+  "for": "FOR",
+  "in": "IN",
+  "return": "RETURN",
+  "break": "BREAK",
+  "continue": "CONTINUE",
+  "true": "TRUE",
+  "false": "FALSE",
+  "nil": "NIL",
+  "null": "NIL",
+  "and": "AND",
+  "or": "OR",
+  "not": "NOT",
+};
+
+function abort(message) {
+  writeErr("GOON error: " + message + "\n");
+  exit(1);
+}
+
+function lexicalError(message, line, column) {
+  writeErr(
+    "Lexical error in " + currentFile + " (line " + str(line) +
+    ", column " + str(column) + ")\n  " + message + "\n"
+  );
+  exit(1);
+}
+
+function syntaxError(token, message) {
+  let found = "end of file";
+  if (token.type != "EOF") {
+    found = "'" + str(token.value) + "'";
+  }
+  writeErr(
+    "Syntax error in " + currentFile + " (line " + str(token.line) +
+    ", column " + str(token.col) + ")\n  " + message +
+    " (found " + found + ")\n"
+  );
+  exit(1);
+}
+
+// -------------------------------- Lexer -------------------------------------
+
+function charAt(index) {
+  if (index >= 0 and index < len(sourceText)) {
+    return sourceText[index];
+  }
+  return "";
+}
+
+function isDigit(c) {
+  return c >= "0" and c <= "9";
+}
+
+function isAlpha(c) {
+  if (c == "_") {
+    return true;
+  }
+  return upper(c) != c or lower(c) != c;
+}
+
+function isAlnum(c) {
+  return isAlpha(c) or isDigit(c);
+}
+
+function isSpace(c) {
+  return contains(" \t\r\n", c);
+}
+
+function isOperator(c) {
+  return contains("+-*/%=<>!()[]{};,:.&|", c) and c != "";
+}
+
+function advance() {
+  let c = sourceText[position];
+  position += 1;
+  if (c == "\n") {
+    lineNumber += 1;
+    columnNumber = 1;
+  } else {
+    columnNumber += 1;
+  }
+  return c;
+}
+
+function addToken(type, value, line, column) {
+  push(tokens, {
+    type: type,
+    value: value,
+    line: line,
+    col: column,
+  });
+}
+
+function skipLineComment() {
+  while (position < len(sourceText) and sourceText[position] != "\n") {
+    advance();
+  }
+}
+
+function skipBlockComment() {
+  let startLine = lineNumber;
+  let startColumn = columnNumber;
+  advance();
+  advance();
+  let closed = false;
+  while (position < len(sourceText)) {
+    if (sourceText[position] == "*" and charAt(position + 1) == "/") {
+      advance();
+      advance();
+      closed = true;
+      break;
+    }
+    advance();
+  }
+  if (not closed) {
+    lexicalError("unterminated /* ... */ comment", startLine, startColumn);
+  }
+}
+
+function hexValue(c) {
+  let n = ord(c);
+  if (n >= 48 and n <= 57) { return n - 48; }
+  if (n >= 65 and n <= 70) { return n - 55; }
+  if (n >= 97 and n <= 102) { return n - 87; }
+  return -1;
+}
+
+function readHex4(startLine, startColumn) {
+  let value = 0;
+  for i in range(4) {
+    if (position >= len(sourceText)) {
+      lexicalError("incomplete \\u escape", startLine, startColumn);
+    }
+    let digit = hexValue(sourceText[position]);
+    if (digit < 0) {
+      lexicalError("invalid \\u escape", startLine, startColumn);
+    }
+    value = value * 16 + digit;
+    advance();
+  }
+  return value;
+}
+
+function tokenNumber() {
+  let startLine = lineNumber;
+  let startColumn = columnNumber;
+  let begin = position;
+
+  while (position < len(sourceText)) {
+    let c = sourceText[position];
+    if (isDigit(c) or c == "_") {
+      advance();
+    } else {
+      break;
+    }
+  }
+
+  if (charAt(position) == "." and isDigit(charAt(position + 1))) {
+    advance();
+    while (position < len(sourceText)) {
+      let c = sourceText[position];
+      if (isDigit(c) or c == "_") {
+        advance();
+      } else {
+        break;
+      }
+    }
+  }
+
+  if (charAt(position) == "e" or charAt(position) == "E") {
+    let look = position + 1;
+    if (charAt(look) == "+" or charAt(look) == "-") {
+      look += 1;
+    }
+    if (isDigit(charAt(look))) {
+      advance();
+      if (charAt(position) == "+" or charAt(position) == "-") {
+        advance();
+      }
+      while (position < len(sourceText) and isDigit(sourceText[position])) {
+        advance();
+      }
+    }
+  }
+
+  let raw = slice(sourceText, begin, position);
+  let clean = replace(raw, "_", "");
+  if (clean[0] == ".") {
+    clean = "0" + clean;
+  }
+  addToken("NUMBER", num(clean), startLine, startColumn);
+}
+
+function tokenString(quote) {
+  let startLine = lineNumber;
+  let startColumn = columnNumber;
+  advance();
+  let value = "";
+  let closed = false;
+
+  while (position < len(sourceText)) {
+    let c = sourceText[position];
+    if (c == quote) {
+      advance();
+      closed = true;
+      break;
+    }
+    if (c == "\n") {
+      lexicalError("unterminated string literal", startLine, startColumn);
+    }
+    if (c == "\\") {
+      advance();
+      let escaped = advance();
+      if (escaped == "n") { value += "\n"; }
+      else if (escaped == "t") { value += "\t"; }
+      else if (escaped == "r") { value += "\r"; }
+      else if (escaped == "0") { value += chr(0); }
+      else if (escaped == "b") { value += chr(8); }
+      else if (escaped == "f") { value += chr(12); }
+      else if (escaped == "\\") { value += "\\"; }
+      else if (escaped == "\"") { value += "\""; }
+      else if (escaped == "'") { value += "'"; }
+      else if (escaped == "u") {
+        let first = readHex4(startLine, startColumn);
+        let code = first;
+        if (first >= 55296 and first <= 56319) {
+          if (charAt(position) == "\\" and charAt(position + 1) == "u") {
+            advance();
+            advance();
+            let second = readHex4(startLine, startColumn);
+            if (second < 56320 or second > 57343) {
+              lexicalError("invalid \\u surrogate pair", startLine, startColumn);
+            }
+            code = 65536 + (first - 55296) * 1024 + (second - 56320);
+          } else {
+            lexicalError("lone high surrogate in \\u escape", startLine, startColumn);
+          }
+        } else if (first >= 56320 and first <= 57343) {
+          lexicalError("lone low surrogate in \\u escape", startLine, startColumn);
+        }
+        value += chr(code);
+      } else {
+        value += escaped;
+      }
+    } else {
+      value += advance();
+    }
+  }
+
+  if (not closed) {
+    lexicalError("unterminated string literal", startLine, startColumn);
+  }
+  addToken("STRING", value, startLine, startColumn);
+}
+
+function tokenIdentifier() {
+  let startLine = lineNumber;
+  let startColumn = columnNumber;
+  let start = position;
+  while (position < len(sourceText) and isAlnum(sourceText[position])) {
+    advance();
+  }
+  let word = slice(sourceText, start, position);
+  let type = "IDENT";
+  if (has(KEYWORDS, word)) {
+    type = KEYWORDS[word];
+  }
+  addToken(type, word, startLine, startColumn);
+}
+
+function tokenOperator() {
+  let startLine = lineNumber;
+  let startColumn = columnNumber;
+  let pair = charAt(position) + charAt(position + 1);
+  if (
+    pair == "==" or pair == "!=" or pair == "<=" or pair == ">=" or
+    pair == "&&" or pair == "||" or pair == "+=" or pair == "-=" or
+    pair == "*=" or pair == "/=" or pair == "%="
+  ) {
+    addToken(pair, pair, startLine, startColumn);
+    position += 2;
+    columnNumber += 2;
+    return;
+  }
+
+  let c = sourceText[position];
+  addToken(c, c, startLine, startColumn);
+  advance();
+}
+
+function tokenize(text, filename) {
+  sourceText = text;
+  position = 0;
+  lineNumber = 1;
+  columnNumber = 1;
+  currentFile = filename;
+  tokens = [];
+
+  if (len(sourceText) > 0 and ord(sourceText[0]) == 65279) {
+    position = 1;
+    columnNumber = 2;
+  }
+
+  while (position < len(sourceText)) {
+    let c = sourceText[position];
+
+    if (isSpace(c)) {
+      advance();
+      continue;
+    }
+    if (c == "#") {
+      skipLineComment();
+      continue;
+    }
+    if (c == "/" and charAt(position + 1) == "/") {
+      skipLineComment();
+      continue;
+    }
+    if (c == "/" and charAt(position + 1) == "*") {
+      skipBlockComment();
+      continue;
+    }
+    if (isDigit(c) or (c == "." and isDigit(charAt(position + 1)))) {
+      tokenNumber();
+      continue;
+    }
+    if (c == "\"" or c == "'") {
+      tokenString(c);
+      continue;
+    }
+    if (isAlpha(c)) {
+      tokenIdentifier();
+      continue;
+    }
+    if (isOperator(c)) {
+      tokenOperator();
+      continue;
+    }
+
+    lexicalError("unexpected character '" + c + "'", lineNumber, columnNumber);
+  }
+
+  addToken("EOF", nil, lineNumber, columnNumber);
+  return tokens;
+}
+
+// -------------------------------- Parser ------------------------------------
+
+function tokenAt(offset) {
+  let index = tokenCursor + offset;
+  if (index >= len(tokens)) {
+    index = len(tokens) - 1;
+  }
+  return tokens[index];
+}
+
+function currentToken() {
+  return tokenAt(0);
+}
+
+function check(type) {
+  return currentToken().type == type;
+}
+
+function eat(type) {
+  if (check(type)) {
+    tokenCursor += 1;
+    return true;
+  }
+  return false;
+}
+
+function expect(type, message) {
+  if (check(type)) {
+    let token = currentToken();
+    tokenCursor += 1;
+    return token;
+  }
+  syntaxError(currentToken(), message);
+}
+
+function finishStatement() {
+  if (check("}") or check("EOF")) {
+    return;
+  }
+  expect(";", "expected ';' after statement");
+}
+
+function parseParameters() {
+  expect("(", "expected '(' before parameters");
+  let names = [];
+  if (not check(")")) {
+    while (true) {
+      let token = expect("IDENT", "expected a parameter name");
+      if (contains(names, token.value)) {
+        syntaxError(token, "parameter '" + token.value + "' is declared twice");
+      }
+      push(names, token.value);
+      if (not eat(",")) {
+        break;
+      }
+    }
+  }
+  expect(")", "expected ')' after parameters");
+  return names;
+}
+
+function parseDeclaration(withSemicolon) {
+  let keyword = currentToken();
+  let mutable = keyword.type == "LET";
+  tokenCursor += 1;
+  let name = expect("IDENT", "expected a variable name").value;
+  expect("=", "expected '=' in a variable declaration");
+  let value = parseExpression();
+  if (withSemicolon) {
+    finishStatement();
+  }
+  return {
+    type: "Let",
+    name: name,
+    value: value,
+    mutable: mutable,
+    line: keyword.line,
+    col: keyword.col,
+  };
+}
+
+function parseFunctionDeclaration() {
+  let keyword = expect("FUNCTION", "expected 'function'");
+  let name = expect("IDENT", "expected a function name").value;
+  let parameters = parseParameters();
+  let body = parseBlock();
+  return {
+    type: "FunctionDecl",
+    name: name,
+    params: parameters,
+    body: body,
+    line: keyword.line,
+    col: keyword.col,
+  };
+}
+
+function parseBlock() {
+  let open = expect("{", "expected '{' to start a block");
+  let body = [];
+  while (not check("}") and not check("EOF")) {
+    let statement = parseStatement();
+    if (statement != nil) {
+      push(body, statement);
+    }
+  }
+  expect("}", "expected '}' to close the block");
+  return {
+    type: "Block",
+    body: body,
+    line: open.line,
+    col: open.col,
+  };
+}
+
+function parseIf() {
+  let keyword = expect("IF", "expected 'if'");
+  expect("(", "expected '(' after 'if'");
+  let condition = parseExpression();
+  expect(")", "expected ')' after the condition");
+  let thenBranch = parseBlock();
+  let elseBranch = nil;
+  if (eat("ELSE")) {
+    if (check("IF")) {
+      elseBranch = parseIf();
+    } else {
+      elseBranch = parseBlock();
+    }
+  }
+  return {
+    type: "If",
+    condition: condition,
+    then: thenBranch,
+    otherwise: elseBranch,
+    line: keyword.line,
+    col: keyword.col,
+  };
+}
+
+function parseWhile() {
+  let keyword = expect("WHILE", "expected 'while'");
+  expect("(", "expected '(' after 'while'");
+  let condition = parseExpression();
+  expect(")", "expected ')' after the condition");
+  let body = parseBlock();
+  return {
+    type: "While",
+    condition: condition,
+    body: body,
+    line: keyword.line,
+    col: keyword.col,
+  };
+}
+
+function parseFor() {
+  let keyword = expect("FOR", "expected 'for'");
+
+  if (eat("(")) {
+    let init = nil;
+    if (not check(";")) {
+      if (check("LET") or check("CONST")) {
+        init = parseDeclaration(false);
+      } else {
+        init = parseAssignment();
+        if (init.type != "Assign") {
+          init = {
+            type: "Expr",
+            expr: init,
+            line: init.line,
+            col: init.col,
+          };
+        }
+      }
+    }
+    expect(";", "expected ';' after the initializer in 'for'");
+
+    let test = nil;
+    if (not check(";")) {
+      test = parseExpression();
+    }
+    expect(";", "expected ';' after the condition in 'for'");
+
+    let update = nil;
+    if (not check(")")) {
+      update = parseAssignment();
+      if (update.type != "Assign") {
+        update = {
+          type: "Expr",
+          expr: update,
+          line: update.line,
+          col: update.col,
+        };
+      }
+    }
+    expect(")", "expected ')' to close the 'for' header");
+
+    let body = parseBlock();
+    return {
+      type: "ForC",
+      init: init,
+      test: test,
+      update: update,
+      body: body,
+      line: keyword.line,
+      col: keyword.col,
+    };
+  }
+
+  let name = expect("IDENT", "expected a loop variable after 'for'").value;
+  expect("IN", "expected 'in' in a 'for' loop");
+  let iterable = parseExpression();
+  let body = parseBlock();
+  return {
+    type: "ForIn",
+    name: name,
+    iterable: iterable,
+    body: body,
+    line: keyword.line,
+    col: keyword.col,
+  };
+}
+
+function parseReturn() {
+  let keyword = expect("RETURN", "expected 'return'");
+  let value = nil;
+  if (not check(";") and not check("}") and not check("EOF")) {
+    value = parseExpression();
+  }
+  finishStatement();
+  return {
+    type: "Return",
+    value: value,
+    line: keyword.line,
+    col: keyword.col,
+  };
+}
+
+function parseStatement() {
+  if (eat(";")) {
+    return nil;
+  }
+
+  let type = currentToken().type;
+
+  if (type == "LET" or type == "CONST") {
+    return parseDeclaration(true);
+  }
+  if (type == "FUNCTION" and tokenAt(1).type == "IDENT") {
+    return parseFunctionDeclaration();
+  }
+  if (type == "IF") {
+    return parseIf();
+  }
+  if (type == "WHILE") {
+    return parseWhile();
+  }
+  if (type == "FOR") {
+    return parseFor();
+  }
+  if (type == "RETURN") {
+    return parseReturn();
+  }
+  if (type == "BREAK") {
+    let token = currentToken();
+    tokenCursor += 1;
+    finishStatement();
+    return {type: "Break", line: token.line, col: token.col};
+  }
+  if (type == "CONTINUE") {
+    let token = currentToken();
+    tokenCursor += 1;
+    finishStatement();
+    return {type: "Continue", line: token.line, col: token.col};
+  }
+  if (type == "{") {
+    return parseBlock();
+  }
+  if (type == "IDENT" and currentToken().value == "import" and
+      (tokenAt(1).type == "{" or tokenAt(1).type == "IDENT")) {
+    return parseImportStatement();
+  }
+
+  let expression = parseAssignment();
+  finishStatement();
+  if (expression.type == "Assign") {
+    return expression;
+  }
+  return {
+    type: "Expr",
+    expr: expression,
+    line: expression.line,
+    col: expression.col,
+  };
+}
+
+// `import paths;`, `import {paths};` and `import {joinPath} from "paths";`
+// desugar into the equivalent `let` binding of the import() builtin.
+function parseImportStatement() {
+  let keyword = currentToken();
+  tokenCursor += 1;
+  let name = nil;
+  if (check("{")) {
+    tokenCursor += 1;
+    name = expect("IDENT", "expected a name to import").value;
+    if (eat(",")) {
+      syntaxError(currentToken(), "import binds one name per statement");
+    }
+    expect("}", "expected '}' after the import name");
+  } else {
+    name = expect("IDENT", "expected a module name after 'import'").value;
+  }
+  let from = nil;
+  if (check("IDENT") and currentToken().value == "from") {
+    tokenCursor += 1;
+    from = expect("STRING", "expected a module name string after 'from'").value;
+  }
+  finishStatement();
+  let module = name;
+  if (from != nil) {
+    module = from;
+  }
+  let value = {
+    type: "Call",
+    callee: {type: "Ident", name: "import", line: keyword.line, col: keyword.col},
+    args: [{type: "Literal", value: module, line: keyword.line, col: keyword.col}],
+    line: keyword.line,
+    col: keyword.col,
+  };
+  if (from != nil) {
+    value = {
+      type: "Index",
+      object: value,
+      index: {type: "Literal", value: name, line: keyword.line, col: keyword.col},
+      line: keyword.line,
+      col: keyword.col,
+    };
+  }
+  return {
+    type: "Let",
+    name: name,
+    value: value,
+    mutable: true,
+    line: keyword.line,
+    col: keyword.col,
+  };
+}
+
+function parseExpression() {
+  return parseOr();
+}
+
+function parseOr() {
+  let left = parseAnd();
+  while (check("OR") or check("||")) {
+    let operator = currentToken();
+    tokenCursor += 1;
+    let right = parseAnd();
+    left = {
+      type: "Logical",
+      op: "or",
+      left: left,
+      right: right,
+      line: operator.line,
+      col: operator.col,
+    };
+  }
+  return left;
+}
+
+function parseAnd() {
+  let left = parseEquality();
+  while (check("AND") or check("&&")) {
+    let operator = currentToken();
+    tokenCursor += 1;
+    let right = parseEquality();
+    left = {
+      type: "Logical",
+      op: "and",
+      left: left,
+      right: right,
+      line: operator.line,
+      col: operator.col,
+    };
+  }
+  return left;
+}
+
+function parseEquality() {
+  let left = parseComparison();
+  while (check("==") or check("!=")) {
+    let operator = currentToken();
+    tokenCursor += 1;
+    let right = parseComparison();
+    left = {
+      type: "Binary",
+      op: operator.type,
+      left: left,
+      right: right,
+      line: operator.line,
+      col: operator.col,
+    };
+  }
+  return left;
+}
+
+function parseComparison() {
+  let left = parseAdditive();
+  while (check("<") or check("<=") or check(">") or check(">=")) {
+    let operator = currentToken();
+    tokenCursor += 1;
+    let right = parseAdditive();
+    left = {
+      type: "Binary",
+      op: operator.type,
+      left: left,
+      right: right,
+      line: operator.line,
+      col: operator.col,
+    };
+  }
+  return left;
+}
+
+function parseAdditive() {
+  let left = parseMultiplicative();
+  while (check("+") or check("-")) {
+    let operator = currentToken();
+    tokenCursor += 1;
+    let right = parseMultiplicative();
+    left = {
+      type: "Binary",
+      op: operator.type,
+      left: left,
+      right: right,
+      line: operator.line,
+      col: operator.col,
+    };
+  }
+  return left;
+}
+
+function parseMultiplicative() {
+  let left = parseUnary();
+  while (check("*") or check("/") or check("%")) {
+    let operator = currentToken();
+    tokenCursor += 1;
+    let right = parseUnary();
+    left = {
+      type: "Binary",
+      op: operator.type,
+      left: left,
+      right: right,
+      line: operator.line,
+      col: operator.col,
+    };
+  }
+  return left;
+}
+
+function parseUnary() {
+  if (check("!") or check("NOT") or check("-") or check("+")) {
+    let operator = currentToken();
+    tokenCursor += 1;
+    let operand = parseUnary();
+    let op = operator.type;
+    if (op == "!" or op == "NOT") {
+      op = "not";
+    }
+    return {
+      type: "Unary",
+      op: op,
+      operand: operand,
+      line: operator.line,
+      col: operator.col,
+    };
+  }
+  return parsePostfix();
+}
+
+function parsePostfix() {
+  let expression = parsePrimary();
+  while (true) {
+    if (eat("(")) {
+      let args = [];
+      if (not check(")")) {
+        while (true) {
+          if (check(")")) {
+            break;
+          }
+          push(args, parseExpression());
+          if (not eat(",")) {
+            break;
+          }
+        }
+      }
+      expect(")", "expected ')' after arguments");
+      expression = {
+        type: "Call",
+        callee: expression,
+        args: args,
+        line: expression.line,
+        col: expression.col,
+      };
+    } else if (eat("[")) {
+      let index = parseExpression();
+      expect("]", "expected ']' after the index");
+      expression = {
+        type: "Index",
+        object: expression,
+        index: index,
+        line: expression.line,
+        col: expression.col,
+      };
+    } else if (eat(".")) {
+      let name = expect("IDENT", "expected a field name after '.'");
+      expression = {
+        type: "Index",
+        object: expression,
+        index: {
+          type: "Literal",
+          value: name.value,
+          line: name.line,
+          col: name.col,
+        },
+        line: expression.line,
+        col: expression.col,
+      };
+    } else {
+      break;
+    }
+  }
+  return expression;
+}
+
+function parsePrimary() {
+  let token = currentToken();
+
+  if (token.type == "NUMBER" or token.type == "STRING") {
+    tokenCursor += 1;
+    return {
+      type: "Literal",
+      value: token.value,
+      line: token.line,
+      col: token.col,
+    };
+  }
+  if (token.type == "TRUE") {
+    tokenCursor += 1;
+    return {type: "Literal", value: true, line: token.line, col: token.col};
+  }
+  if (token.type == "FALSE") {
+    tokenCursor += 1;
+    return {type: "Literal", value: false, line: token.line, col: token.col};
+  }
+  if (token.type == "NIL") {
+    tokenCursor += 1;
+    return {type: "Literal", value: nil, line: token.line, col: token.col};
+  }
+  if (token.type == "IDENT") {
+    tokenCursor += 1;
+    return {
+      type: "Ident",
+      name: token.value,
+      line: token.line,
+      col: token.col,
+    };
+  }
+  if (token.type == "(") {
+    tokenCursor += 1;
+    let expression = parseExpression();
+    expect(")", "expected ')' after the expression");
+    return expression;
+  }
+  if (token.type == "[") {
+    tokenCursor += 1;
+    let elements = [];
+    while (not check("]") and not check("EOF")) {
+      push(elements, parseExpression());
+      if (not eat(",")) {
+        break;
+      }
+    }
+    expect("]", "expected ']' to close the list");
+    return {
+      type: "List",
+      elements: elements,
+      line: token.line,
+      col: token.col,
+    };
+  }
+  if (token.type == "{") {
+    tokenCursor += 1;
+    let entries = [];
+    while (not check("}") and not check("EOF")) {
+      let key = currentToken();
+      if (key.type != "IDENT" and key.type != "STRING") {
+        syntaxError(key, "expected a map key (identifier or string)");
+      }
+      tokenCursor += 1;
+      expect(":", "expected ':' after the map key");
+      let value = parseExpression();
+      push(entries, {key: key.value, value: value});
+      if (not eat(",")) {
+        break;
+      }
+    }
+    expect("}", "expected '}' to close the map");
+    return {
+      type: "Map",
+      entries: entries,
+      line: token.line,
+      col: token.col,
+    };
+  }
+  if (token.type == "FUNCTION") {
+    tokenCursor += 1;
+    let name = nil;
+    if (check("IDENT")) {
+      name = currentToken().value;
+      tokenCursor += 1;
+    }
+    let parameters = parseParameters();
+    let body = parseBlock();
+    return {
+      type: "Function",
+      name: name,
+      params: parameters,
+      body: body,
+      line: token.line,
+      col: token.col,
+    };
+  }
+
+  syntaxError(token, "expected an expression");
+}
+
+function parseAssignment() {
+  let target = parseExpression();
+  let operator = currentToken().type;
+  if (
+    operator == "=" or operator == "+=" or operator == "-=" or
+    operator == "*=" or operator == "/=" or operator == "%="
+  ) {
+    if (target.type != "Ident" and target.type != "Index") {
+      syntaxError(
+        currentToken(),
+        "the target of an assignment must be a variable or an index"
+      );
+    }
+    let token = currentToken();
+    tokenCursor += 1;
+    let value = parseExpression();
+    return {
+      type: "Assign",
+      target: target,
+      op: operator,
+      value: value,
+      line: token.line,
+      col: token.col,
+    };
+  }
+  return target;
+}
+
+function parseProgram() {
+  tokenCursor = 0;
+  let body = [];
+  while (not check("EOF")) {
+    let statement = parseStatement();
+    if (statement != nil) {
+      push(body, statement);
+    }
+  }
+  return {type: "Program", body: body, line: 1, col: 1};
+}
+
+
+// Compiler state: instructions are [opName, arguments...] lists, mirroring
+// the Op variants of the native VM (src/vm.rs). One compiler object holds one
+// function's code; nested functions get their own compiler.
+function newCompiler() {
+  return {
+    code: [],
+    spans: [],
+    constants: [],
+    functions: [],
+    scopeDepth: 0,
+    loops: [],
+    line: 1,
+    col: 1
+  };
+}
+
+// Records where the instruction came from, so runtime errors point at the
+// right line of the compiled program (the VM reads spans next to code).
+function emitInstruction(c, instruction) {
+  push(c.code, instruction);
+  push(c.spans, [c.line, c.col]);
+}
+
+function emitJump(c, name) {
+  let index = len(c.code);
+  emitInstruction(c, [name, 0]);
+  return index;
+}
+
+function patchJump(c, index, target) {
+  c.code[index][1] = target;
+}
+
+function addConstant(c, value) {
+  push(c.constants, value);
+  return len(c.constants) - 1;
+}
+
+function addName(c, name) {
+  return addConstant(c, name);
+}
+
+function enterScope(c) {
+  c.scopeDepth += 1;
+  emitInstruction(c, ["enter_scope"]);
+}
+
+function exitScope(c) {
+  c.scopeDepth -= 1;
+  emitInstruction(c, ["exit_scope"]);
+}
+
+function hasDeclarations(statements) {
+  for statement in statements {
+    if (statement.type == "Let" or statement.type == "FunctionDecl") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function binaryOp(op) {
+  if (op == "+") { return "add"; }
+  if (op == "-") { return "sub"; }
+  if (op == "*") { return "mul"; }
+  if (op == "/") { return "div"; }
+  if (op == "%") { return "mod"; }
+  if (op == "==") { return "eq"; }
+  if (op == "!=") { return "ne"; }
+  if (op == "<") { return "lt"; }
+  if (op == "<=") { return "le"; }
+  if (op == ">") { return "gt"; }
+  if (op == ">=") { return "ge"; }
+  abort("unknown binary operator: " + str(op));
+}
+
+// ------------------------------ Functions -----------------------------------
+
+function compileFunction(parent, name, params, body) {
+  let inner = newCompiler();
+  compileStatements(inner, body.body);
+  emitInstruction(inner, ["nil"]);
+  emitInstruction(inner, ["return"]);
+  let proto = {
+    name: name,
+    params: params,
+    code: inner.code,
+    spans: inner.spans,
+    constants: inner.constants,
+    functions: inner.functions
+  };
+  push(parent.functions, proto);
+  return len(parent.functions) - 1;
+}
+
+// ------------------------------ Statements ----------------------------------
+
+function compileStatements(c, statements) {
+  // Function declarations are hoisted into the current environment.
+  for statement in statements {
+    if (statement.type == "FunctionDecl") {
+      let index = compileFunction(c, statement.name, statement.params, statement.body);
+      emitInstruction(c, ["closure", index]);
+      let nameIndex = addName(c, statement.name);
+      emitInstruction(c, ["define_local", nameIndex, 1]);
+    }
+  }
+  for statement in statements {
+    if (statement.type == "FunctionDecl") {
+      continue;
+    }
+    compileStatement(c, statement);
+  }
+}
+
+function compileBlock(c, block) {
+  let scoped = hasDeclarations(block.body);
+  if (scoped) {
+    enterScope(c);
+  }
+  compileStatements(c, block.body);
+  if (scoped) {
+    exitScope(c);
+  }
+}
+
+function compileStatement(c, statement) {
+  let kind = statement.type;
+  c.line = statement.line;
+  c.col = statement.col;
+
+  if (kind == "Let") {
+    compileExpression(c, statement.value);
+    c.line = statement.line;
+    c.col = statement.col;
+    let nameIndex = addName(c, statement.name);
+    let mutableFlag = 0;
+    if (statement.mutable) {
+      mutableFlag = 1;
+    }
+    emitInstruction(c, ["define_local", nameIndex, mutableFlag]);
+    return;
+  }
+
+  if (kind == "FunctionDecl") {
+    return;
+  }
+
+  if (kind == "If") {
+    compileExpression(c, statement.condition);
+    let elseJump = emitJump(c, "jump_if_false");
+    let thenScoped = hasDeclarations(statement.then.body);
+    if (thenScoped) {
+      enterScope(c);
+    }
+    compileStatements(c, statement.then.body);
+    if (thenScoped) {
+      exitScope(c);
+    }
+    let endJump = emitJump(c, "jump");
+    patchJump(c, elseJump, len(c.code));
+    let alternative = statement.otherwise;
+    if (alternative != nil) {
+      if (alternative.type == "If") {
+        compileStatement(c, alternative);
+      } else if (alternative.type == "Block") {
+        compileBlock(c, alternative);
+      } else {
+        enterScope(c);
+        compileStatement(c, alternative);
+        exitScope(c);
+      }
+    }
+    patchJump(c, endJump, len(c.code));
+    return;
+  }
+
+  if (kind == "While") {
+    let start = len(c.code);
+    compileExpression(c, statement.condition);
+    let exitJump = emitJump(c, "jump_if_false");
+    push(c.loops, {baseDepth: c.scopeDepth, breaks: [], continues: []});
+    let scoped = hasDeclarations(statement.body.body);
+    if (scoped) {
+      enterScope(c);
+    }
+    compileStatements(c, statement.body.body);
+    if (scoped) {
+      exitScope(c);
+    }
+    emitInstruction(c, ["jump", start]);
+    let end = len(c.code);
+    let context = c.loops[len(c.loops) - 1];
+    for index in context.continues {
+      patchJump(c, index, start);
+    }
+    for index in context.breaks {
+      patchJump(c, index, end);
+    }
+    patchJump(c, exitJump, end);
+    c.loops = slice(c.loops, 0, len(c.loops) - 1);
+    return;
+  }
+
+  if (kind == "ForC") {
+    enterScope(c);
+    if (statement.init != nil) {
+      compileStatement(c, statement.init);
+    }
+    let testStart = len(c.code);
+    let exitJump = -1;
+    if (statement.test != nil) {
+      compileExpression(c, statement.test);
+      exitJump = emitJump(c, "jump_if_false");
+    }
+    push(c.loops, {baseDepth: c.scopeDepth, breaks: [], continues: []});
+    let scoped = hasDeclarations(statement.body.body);
+    if (scoped) {
+      enterScope(c);
+    }
+    compileStatements(c, statement.body.body);
+    if (scoped) {
+      exitScope(c);
+    }
+    let updateStart = len(c.code);
+    let context = c.loops[len(c.loops) - 1];
+    for index in context.continues {
+      patchJump(c, index, updateStart);
+    }
+    if (statement.update != nil) {
+      compileStatement(c, statement.update);
+    }
+    emitInstruction(c, ["jump", testStart]);
+    let end = len(c.code);
+    for index in context.breaks {
+      patchJump(c, index, end);
+    }
+    if (exitJump >= 0) {
+      patchJump(c, exitJump, end);
+    }
+    c.loops = slice(c.loops, 0, len(c.loops) - 1);
+    exitScope(c);
+    return;
+  }
+
+  if (kind == "ForIn") {
+    compileExpression(c, statement.iterable);
+    emitInstruction(c, ["iter_init"]);
+    let start = len(c.code);
+    let next = emitJump(c, "iter_next");
+    push(c.loops, {baseDepth: c.scopeDepth, breaks: [], continues: []});
+    enterScope(c);
+    let nameIndex = addName(c, statement.name);
+    emitInstruction(c, ["define_local", nameIndex, 1]);
+    compileStatements(c, statement.body.body);
+    exitScope(c);
+    emitInstruction(c, ["jump", start]);
+    let end = len(c.code);
+    let context = c.loops[len(c.loops) - 1];
+    for index in context.continues {
+      patchJump(c, index, start);
+    }
+    for index in context.breaks {
+      patchJump(c, index, end);
+    }
+    patchJump(c, next, end);
+    c.loops = slice(c.loops, 0, len(c.loops) - 1);
+    return;
+  }
+
+  if (kind == "Return") {
+    if (statement.value != nil) {
+      compileExpression(c, statement.value);
+    } else {
+      emitInstruction(c, ["nil"]);
+    }
+    emitInstruction(c, ["return"]);
+    return;
+  }
+
+  if (kind == "Break" or kind == "Continue") {
+    if (len(c.loops) == 0) {
+      abort("'" + kind + "' used outside a loop");
+    }
+    let context = c.loops[len(c.loops) - 1];
+    let unwinds = c.scopeDepth - context.baseDepth;
+    for _ in range(0, unwinds) {
+      emitInstruction(c, ["exit_scope"]);
+    }
+    let jump = emitJump(c, "jump");
+    if (kind == "Break") {
+      push(context.breaks, jump);
+    } else {
+      push(context.continues, jump);
+    }
+    return;
+  }
+
+  if (kind == "Block") {
+    compileBlock(c, statement);
+    return;
+  }
+
+  if (kind == "Expr") {
+    compileExpression(c, statement.expr);
+    emitInstruction(c, ["pop"]);
+    return;
+  }
+
+  if (kind == "Assign") {
+    compileAssignment(c, statement);
+    return;
+  }
+
+  abort("unknown statement: " + str(kind));
+}
+
+function compileAssignment(c, statement) {
+  let target = statement.target;
+  let op = statement.op;
+  let value = statement.value;
+  c.line = statement.line;
+  c.col = statement.col;
+
+  if (target.type == "Ident") {
+    let nameIndex = addName(c, target.name);
+    if (op == "=") {
+      compileExpression(c, value);
+      emitInstruction(c, ["set_global", nameIndex]);
+    } else {
+      emitInstruction(c, ["get_global", nameIndex]);
+      compileExpression(c, value);
+      emitInstruction(c, [binaryOp(slice(op, 0, len(op) - 1))]);
+      emitInstruction(c, ["set_global", nameIndex]);
+    }
+    return;
+  }
+
+  if (target.type == "Index") {
+    compileExpression(c, target.object);
+    compileExpression(c, target.index);
+    if (op == "=") {
+      compileExpression(c, value);
+    } else {
+      emitInstruction(c, ["dup2"]);
+      emitInstruction(c, ["get_index"]);
+      compileExpression(c, value);
+      emitInstruction(c, [binaryOp(slice(op, 0, len(op) - 1))]);
+    }
+    emitInstruction(c, ["set_index"]);
+    return;
+  }
+
+  abort("invalid assignment target");
+}
+
+// ----------------------------- Expressions ----------------------------------
+
+function compileExpression(c, expression) {
+  let kind = expression.type;
+  c.line = expression.line;
+  c.col = expression.col;
+
+  if (kind == "Literal") {
+    let value = expression.value;
+    if (value == nil) {
+      emitInstruction(c, ["nil"]);
+    } else if (type(value) == "boolean") {
+      if (value) {
+        emitInstruction(c, ["true"]);
+      } else {
+        emitInstruction(c, ["false"]);
+      }
+    } else {
+      emitInstruction(c, ["constant", addConstant(c, value)]);
+    }
+    return;
+  }
+
+  if (kind == "Ident") {
+    emitInstruction(c, ["get_global", addName(c, expression.name)]);
+    return;
+  }
+
+  if (kind == "List") {
+    for element in expression.elements {
+      compileExpression(c, element);
+    }
+    emitInstruction(c, ["build_list", len(expression.elements)]);
+    return;
+  }
+
+  if (kind == "Map") {
+    for entry in expression.entries {
+      emitInstruction(c, ["constant", addName(c, entry.key)]);
+      compileExpression(c, entry.value);
+    }
+    emitInstruction(c, ["build_map", len(expression.entries)]);
+    return;
+  }
+
+  if (kind == "Function") {
+    let index = compileFunction(c, expression.name, expression.params, expression.body);
+    emitInstruction(c, ["closure", index]);
+    return;
+  }
+
+  if (kind == "Unary") {
+    compileExpression(c, expression.operand);
+    if (expression.op == "not") {
+      emitInstruction(c, ["not"]);
+    } else if (expression.op == "-") {
+      emitInstruction(c, ["negate"]);
+    }
+    return;
+  }
+
+  if (kind == "Binary") {
+    compileExpression(c, expression.left);
+    compileExpression(c, expression.right);
+    emitInstruction(c, [binaryOp(expression.op)]);
+    return;
+  }
+
+  if (kind == "Logical") {
+    compileExpression(c, expression.left);
+    let end = 0;
+    if (expression.op == "and") {
+      end = emitJump(c, "jump_if_false_keep");
+    } else {
+      end = emitJump(c, "jump_if_true_keep");
+    }
+    emitInstruction(c, ["pop"]);
+    compileExpression(c, expression.right);
+    patchJump(c, end, len(c.code));
+    return;
+  }
+
+  if (kind == "Call") {
+    compileExpression(c, expression.callee);
+    for argument in expression.args {
+      compileExpression(c, argument);
+    }
+    emitInstruction(c, ["call", len(expression.args)]);
+    return;
+  }
+
+  if (kind == "Index") {
+    compileExpression(c, expression.object);
+    compileExpression(c, expression.index);
+    emitInstruction(c, ["get_index"]);
+    return;
+  }
+
+  abort("unknown expression: " + str(kind));
+}
+
+// ------------------------------- Program ------------------------------------
+
+function compileProgram(program) {
+  let c = newCompiler();
+  compileStatements(c, program.body);
+  emitInstruction(c, ["halt"]);
+  return {
+    code: c.code,
+    spans: c.spans,
+    constants: c.constants,
+    functions: c.functions
+  };
+}
+
+function main() {
+  let argv = args();
+  if (len(argv) < 1) {
+    writeErr("usage: goon selfhost/compiler.goon <file.goon>\n");
+    exit(2);
+  }
+  currentFile = argv[0];
+  if (not fileExists(currentFile)) {
+    abort("file not found: " + currentFile);
+  }
+  let text = readFile(currentFile);
+  tokenize(text, currentFile);
+  let program = parseProgram();
+  let chunk = compileProgram(program);
+  runBytecode(chunk, {script: currentFile, args: slice(argv, 1, len(argv))});
+}
+
+main();

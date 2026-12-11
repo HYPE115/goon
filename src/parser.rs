@@ -145,6 +145,15 @@ impl Parser {
 
         let kind = self.peek().kind.clone();
         match kind {
+            TokenKind::Ident(name)
+                if name == "import"
+                    && matches!(
+                        self.peek_at(1).kind,
+                        TokenKind::LBrace | TokenKind::Ident(_)
+                    ) =>
+            {
+                Ok(Some(self.import_stmt()?))
+            }
             TokenKind::Let | TokenKind::Const => Ok(Some(self.var_decl(true)?)),
             TokenKind::Function if matches!(&self.peek_at(1).kind, TokenKind::Ident(_)) => {
                 Ok(Some(self.function_decl()?))
@@ -166,6 +175,86 @@ impl Parser {
             TokenKind::LBrace => Ok(Some(Stmt::Block(self.block()?))),
             _ => Ok(Some(self.assignment()?)),
         }
+    }
+
+    // `import paths;`, `import {paths};` and `import {joinPath} from "paths";`
+    // are sugar for the equivalent `let` binding of the import() builtin.
+    fn import_stmt(&mut self) -> Result<Stmt, GoonError> {
+        let keyword = self.advance();
+        let name;
+        if self.eat(&TokenKind::LBrace) {
+            name = match self.expect_ident("expected a name to import")?.kind {
+                TokenKind::Ident(name) => name,
+                _ => unreachable!(),
+            };
+            if self.eat(&TokenKind::Comma) {
+                return Err(GoonError::syntax(
+                    "import binds one name per statement",
+                    self.peek().span,
+                )
+                .with_hint("write one import per line, for example: import {fs}; import {json};"));
+            }
+            self.expect(&TokenKind::RBrace, "expected '}' after the import name")?;
+        } else {
+            name = match self
+                .expect_ident("expected a module name after 'import'")?
+                .kind
+            {
+                TokenKind::Ident(name) => name,
+                _ => unreachable!(),
+            };
+        }
+
+        let mut from: Option<String> = None;
+        if let TokenKind::Ident(word) = self.peek().kind.clone() {
+            if word == "from" {
+                self.advance();
+                let token = self.advance();
+                match token.kind {
+                    TokenKind::String(module) => from = Some(module),
+                    other => {
+                        return Err(GoonError::syntax(
+                            format!(
+                                "expected a module name string after 'from', found {}",
+                                other.describe()
+                            ),
+                            token.span,
+                        ))
+                    }
+                }
+            }
+        }
+        self.end_statement()?;
+
+        let span = keyword.span;
+        let module = match &from {
+            Some(module) => module.clone(),
+            None => name.clone(),
+        };
+        let call = Expr::Call {
+            callee: Box::new(Expr::Ident {
+                name: "import".to_string(),
+                local: None,
+                span,
+            }),
+            args: vec![Expr::String(module, span)],
+            span,
+        };
+        let value = if from.is_some() {
+            Expr::Index {
+                object: Box::new(call),
+                index: Box::new(Expr::String(name.clone(), span)),
+                span,
+            }
+        } else {
+            call
+        };
+        Ok(Stmt::Let {
+            name,
+            value,
+            mutable: true,
+            span,
+        })
     }
 
     fn end_statement(&mut self) -> Result<(), GoonError> {

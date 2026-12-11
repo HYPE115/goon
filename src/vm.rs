@@ -14,9 +14,9 @@ use std::rc::Rc;
 
 use crate::ast::{BinaryOp, Block, Expr, LogicalOp, Stmt, UnaryOp};
 use crate::error::GoonError;
-use crate::interpreter::{apply_binary, Interpreter};
+use crate::interpreter::{apply_binary, Interpreter, JIT_THRESHOLD, JitEntry};
 use crate::span::Span;
-use crate::value::{truthy, type_name, Env, GoonFunction, MapData, Value};
+use crate::value::{format_value, truthy, type_name, Env, GoonFunction, MapData, Value};
 
 // -------------------------------- bytecode --------------------------------
 
@@ -909,6 +909,351 @@ pub fn compile(program: &[Stmt]) -> Option<Rc<Chunk>> {
     Some(Rc::new(compiler.finish()))
 }
 
+// ----------------------- loading a chunk from GOON -------------------------
+//
+// A GOON compiler (selfhost/compiler.goon) emits the same bytecode as this
+// module, but as plain GOON data, so the native VM can run what a GOON program
+// compiled. The format is a map:
+//
+//   {
+//     code: [["constant", 0], ["call", 1], ["pop"], ["halt"]],
+//     constants: ["print", "hello"],
+//     functions: [{name: nil, params: ["x"], code: [...], constants: [...], functions: [...]}]
+//   }
+//
+// Instructions are `[opName, arguments...]`; the names and argument order are
+// exactly the `Op` variants below.
+
+fn chunk_field<'a>(map: &'a MapData, key: &str) -> Result<&'a Value, String> {
+    map.get(key)
+        .ok_or_else(|| format!("the compiled chunk is missing '{}'", key))
+}
+
+fn chunk_list(value: &Value, what: &str) -> Result<Vec<Value>, String> {
+    match value {
+        Value::List(items) => Ok(items.borrow().clone()),
+        other => Err(format!("'{}' must be a list, got {}", what, type_name(other))),
+    }
+}
+
+fn chunk_text(value: &Value, what: &str) -> Result<String, String> {
+    match value {
+        Value::String(text) => Ok((**text).clone()),
+        other => Err(format!("'{}' must be a string, got {}", what, type_name(other))),
+    }
+}
+
+fn chunk_number(value: &Value, what: &str) -> Result<u32, String> {
+    match value {
+        Value::Number(number) if *number >= 0.0 && number.fract() == 0.0 => Ok(*number as u32),
+        other => Err(format!(
+            "'{}' must be a non-negative integer, got {}",
+            what,
+            format_value(other)
+        )),
+    }
+}
+
+fn chunk_bool(value: &Value, what: &str) -> Result<bool, String> {
+    match value {
+        Value::Bool(flag) => Ok(*flag),
+        Value::Nil => Ok(false),
+        Value::Number(number) => Ok(*number != 0.0),
+        other => Err(format!("'{}' must be a boolean, got {}", what, type_name(other))),
+    }
+}
+
+fn chunk_constant(chunk: &Chunk, index: u32) -> Result<Value, String> {
+    chunk
+        .constants
+        .get(index as usize)
+        .cloned()
+        .ok_or_else(|| format!("constant {} does not exist", index))
+}
+
+fn decode_op(entry: &Value, chunk: &Chunk) -> Result<Op, String> {
+    let items = chunk_list(entry, "instruction")?;
+    if items.is_empty() {
+        return Err("an instruction needs an opcode name".to_string());
+    }
+    let name = chunk_text(&items[0], "instruction opcode")?;
+    let argument = |index: usize, what: &str| -> Result<u32, String> {
+        match items.get(index + 1) {
+            Some(value) => chunk_number(value, what),
+            None => Err(format!("'{}' needs argument {}", name, index)),
+        }
+    };
+    // Jump targets are validated once the whole instruction list is decoded:
+    // forward jumps point past instructions that do not exist yet.
+    let target = |index: usize| argument(index, "jump target");
+    let op = match name.as_str() {
+        "constant" => Op::Constant(argument(0, "constant index")?),
+        "nil" => Op::Nil,
+        "true" => Op::True,
+        "false" => Op::False,
+        "get_local" => Op::GetLocal {
+            depth: argument(0, "depth")?,
+            slot: argument(1, "slot")?,
+            name: argument(2, "name")?,
+        },
+        "get_global" => Op::GetGlobal(argument(0, "name")?),
+        "set_local" => Op::SetLocal {
+            depth: argument(0, "depth")?,
+            slot: argument(1, "slot")?,
+            name: argument(2, "name")?,
+        },
+        "set_global" => Op::SetGlobal(argument(0, "name")?),
+        "define_local" => Op::DefineLocal {
+            name: argument(0, "name")?,
+            mutable: chunk_bool(items.get(2).unwrap_or(&Value::Bool(true)), "mutable")?,
+        },
+        "pop" => Op::Pop,
+        "dup2" => Op::Dup2,
+        "add" => Op::Add,
+        "sub" => Op::Sub,
+        "mul" => Op::Mul,
+        "div" => Op::Div,
+        "mod" => Op::Mod,
+        "eq" => Op::Eq,
+        "ne" => Op::Ne,
+        "lt" => Op::Lt,
+        "le" => Op::Le,
+        "gt" => Op::Gt,
+        "ge" => Op::Ge,
+        "not" => Op::Not,
+        "negate" => Op::Negate,
+        "jump" => Op::Jump(target(0)?),
+        "jump_if_false" => Op::JumpIfFalse(target(0)?),
+        "jump_if_false_keep" => Op::JumpIfFalseKeep(target(0)?),
+        "jump_if_true_keep" => Op::JumpIfTrueKeep(target(0)?),
+        "call" => Op::Call(argument(0, "argument count")?),
+        "return" => Op::Return,
+        "halt" => Op::Halt,
+        "closure" => Op::Closure(argument(0, "function index")?),
+        "build_list" => Op::BuildList(argument(0, "item count")?),
+        "build_map" => Op::BuildMap(argument(0, "entry count")?),
+        "get_index" => Op::GetIndex,
+        "set_index" => Op::SetIndex,
+        "iter_init" => Op::IterInit,
+        "iter_next" => Op::IterNext(target(0)?),
+        "enter_scope" => Op::EnterScope,
+        "exit_scope" => Op::ExitScope,
+        "binary_const" => Op::BinaryConst {
+            op: argument(0, "operator")? as u8,
+            constant: argument(1, "constant index")?,
+        },
+        "binary_local" => Op::BinaryLocal {
+            op: argument(0, "operator")? as u8,
+            depth: argument(1, "depth")?,
+            slot: argument(2, "slot")?,
+            name: argument(3, "name")?,
+        },
+        "add_store_local" => Op::AddStoreLocal {
+            depth: argument(0, "depth")?,
+            slot: argument(1, "slot")?,
+            name: argument(2, "name")?,
+        },
+        "sub_store_local" => Op::SubStoreLocal {
+            depth: argument(0, "depth")?,
+            slot: argument(1, "slot")?,
+            name: argument(2, "name")?,
+        },
+        "compare_const_jump" => Op::CompareConstJump {
+            op: argument(0, "operator")? as u8,
+            constant: argument(1, "constant index")?,
+            target: target(2)?,
+        },
+        "compare_local_jump" => Op::CompareLocalJump {
+            op: argument(0, "operator")? as u8,
+            depth: argument(1, "depth")?,
+            slot: argument(2, "slot")?,
+            name: argument(3, "name")?,
+            target: target(4)?,
+        },
+        "for_range_init" => Op::ForRangeInit {
+            depth: argument(0, "depth")?,
+            slot: argument(1, "slot")?,
+            name: argument(2, "name")?,
+            start: argument(3, "start")?,
+            end: argument(4, "end")?,
+            step: argument(5, "step")?,
+            body: target(6)?,
+        },
+        "for_range_next" => Op::ForRangeNext {
+            depth: argument(0, "depth")?,
+            slot: argument(1, "slot")?,
+            name: argument(2, "name")?,
+            end: argument(3, "end")?,
+            step: argument(4, "step")?,
+            body: target(5)?,
+            end_target: target(6)?,
+        },
+        other => return Err(format!("unknown bytecode '{}'", other)),
+    };
+    // Validate the constant references the VM will follow. Closure targets
+    // are checked once the whole chunk (functions included) is decoded.
+    match op {
+        Op::Constant(index)
+        | Op::BinaryConst { constant: index, .. }
+        | Op::CompareConstJump {
+            constant: index, ..
+        } => {
+            chunk_constant(chunk, index)?;
+        }
+        _ => {}
+    }
+    Ok(op)
+}
+
+fn chunk_from_map(map: &MapData) -> Result<Rc<Chunk>, String> {
+    let code_values = chunk_list(chunk_field(map, "code")?, "code")?;
+    let constants = chunk_list(chunk_field(map, "constants")?, "constants")?;
+    let function_values = match map.get("functions") {
+        Some(value) => chunk_list(value, "functions")?,
+        None => Vec::new(),
+    };
+    for (index, constant) in constants.iter().enumerate() {
+        if let Value::Function(_) = constant {
+            return Err(format!(
+                "constant {} is a function; put functions in 'functions' instead",
+                index
+            ));
+        }
+    }
+
+    let spans = match map.get("spans") {
+        Some(value) => {
+            let entries = chunk_list(value, "spans")?;
+            if entries.len() != code_values.len() {
+                return Err(format!(
+                    "'spans' has {} entr(ies) for {} instruction(s)",
+                    entries.len(),
+                    code_values.len()
+                ));
+            }
+            let mut spans = Vec::with_capacity(entries.len());
+            for entry in &entries {
+                let pair = chunk_list(entry, "span")?;
+                if pair.len() != 2 {
+                    return Err("each span must be [line, column]".to_string());
+                }
+                spans.push(Span::new(
+                    chunk_number(&pair[0], "line")? as usize,
+                    chunk_number(&pair[1], "column")? as usize,
+                ));
+            }
+            spans
+        }
+        None => vec![Span::new(1, 1); code_values.len()],
+    };
+
+    // Build the chunk skeleton first so jump targets can be validated against
+    // the instruction count while the instructions are decoded.
+    let mut chunk = Chunk {
+        code: Vec::with_capacity(code_values.len()),
+        spans,
+        constants,
+        functions: Vec::new(),
+    };
+    for entry in &code_values {
+        let op = decode_op(entry, &chunk)?;
+        chunk.code.push(op);
+    }
+    for entry in &function_values {
+        chunk.functions.push(Rc::new(decode_proto(entry)?));
+    }
+    // Re-check data references now that functions and every instruction exist.
+    for op in &chunk.code {
+        let mut targets: Vec<u32> = Vec::new();
+        match op {
+            Op::Jump(target)
+            | Op::JumpIfFalse(target)
+            | Op::JumpIfFalseKeep(target)
+            | Op::JumpIfTrueKeep(target)
+            | Op::IterNext(target) => targets.push(*target),
+            Op::CompareConstJump { target, .. }
+            | Op::CompareLocalJump { target, .. }
+            | Op::ForRangeInit { body: target, .. } => targets.push(*target),
+            Op::ForRangeNext {
+                body, end_target, ..
+            } => {
+                targets.push(*body);
+                targets.push(*end_target);
+            }
+            _ => {}
+        }
+        for target in &targets {
+            if *target as usize > chunk.code.len() {
+                return Err(format!(
+                    "jump target {} is outside the {} instruction(s)",
+                    target,
+                    chunk.code.len()
+                ));
+            }
+        }
+        match op {
+            Op::Closure(index) if *index as usize >= chunk.functions.len() => {
+                return Err(format!("function {} does not exist", index))
+            }
+            Op::Constant(index)
+            | Op::BinaryConst { constant: index, .. }
+            | Op::CompareConstJump {
+                constant: index, ..
+            } => {
+                chunk_constant(&chunk, *index)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(Rc::new(chunk))
+}
+
+fn decode_proto(value: &Value) -> Result<FunctionProto, String> {
+    let map = match value {
+        Value::Map(map) => map.borrow(),
+        other => {
+            return Err(format!(
+                "a function entry must be a map, got {}",
+                type_name(other)
+            ))
+        }
+    };
+    let name = match map.get("name") {
+        Some(Value::String(text)) => Some((**text).clone()),
+        Some(Value::Nil) | None => None,
+        Some(other) => {
+            return Err(format!(
+                "a function name must be a string, got {}",
+                type_name(other)
+            ))
+        }
+    };
+    let params = match map.get("params") {
+        Some(value) => chunk_list(value, "params")?
+            .iter()
+            .map(|param| chunk_text(param, "parameter name"))
+            .collect::<Result<Vec<_>, _>>()?,
+        None => Vec::new(),
+    };
+    let chunk = chunk_from_map(&map)?;
+    Ok(FunctionProto {
+        name,
+        params,
+        chunk,
+    })
+}
+
+/// Decodes a compiled chunk produced by a GOON compiler.
+pub fn chunk_from_value(value: &Value) -> Result<Rc<Chunk>, String> {
+    match value {
+        Value::Map(map) => chunk_from_map(&map.borrow()),
+        other => Err(format!(
+            "a compiled chunk must be a map, got {}",
+            type_name(other)
+        )),
+    }
+}
+
 // ---------------------------------- VM -------------------------------------
 
 struct Frame {
@@ -1183,6 +1528,54 @@ fn run_loop(
                         stack.push(value);
                     }
                     Value::Function(function) => {
+                        // Hot JIT: track calls and compile to native code after
+                        // JIT_THRESHOLD invocations.
+                        let ptr = Rc::as_ptr(&function) as usize;
+                        let entry = interp
+                            .jit_cache
+                            .entry(ptr)
+                            .or_insert_with(|| JitEntry {
+                                call_count: 0,
+                                jit: None,
+                                keep: Some(Value::Function(function.clone())),
+                            });
+                        entry.call_count += 1;
+
+                        // The baseline JIT emits x86-64 machine code, so it
+                        // only runs on 64-bit x86 builds.
+                        if cfg!(target_arch = "x86_64")
+                            && entry.call_count == JIT_THRESHOLD
+                            && entry.jit.is_none()
+                        {
+                            if let Ok(compiled) = crate::native::compile(&function) {
+                                entry.jit = Some(compiled);
+                            }
+                        }
+
+                        // If we have native code, run it directly (all arguments
+                        // must be numbers and match the compiled arity; otherwise
+                        // fall back to the interpreter).
+                        if let Some(jit) = &entry.jit {
+                            let args_start = callee_index + 1;
+                            let all_numeric = stack[args_start..]
+                                .iter()
+                                .all(|v| matches!(v, Value::Number(_)));
+                            if all_numeric && stack.len() - args_start == jit.arity {
+                                let arguments = stack.split_off(args_start);
+                                stack.pop(); // remove the function value
+                                let f64_args: Vec<f64> = arguments
+                                    .iter()
+                                    .map(|v| match v {
+                                        Value::Number(n) => *n,
+                                        _ => unreachable!(),
+                                    })
+                                    .collect();
+                                let result = crate::native::call(jit.pointer, &f64_args);
+                                stack.push(Value::Number(result));
+                                continue;
+                            }
+                        }
+
                         if function.chunk.is_some() {
                             let name = function.name.as_deref().unwrap_or("anonymous");
                             if argc != function.params.len() {
@@ -1233,9 +1626,30 @@ fn run_loop(
                         }
                     }
                     Value::Jit(function) => {
-                        let arguments = stack.split_off(callee_index + 1);
+                        let args_start = callee_index + 1;
+                        // The JIT only accepts numeric arguments. Any non-number
+                        // argument falls back to the interpreter.
+                        let all_numeric = stack[args_start..]
+                            .iter()
+                            .all(|v| matches!(v, Value::Number(_)));
+                        if all_numeric {
+                            let arguments = stack.split_off(args_start);
+                            stack.pop(); // remove the function value
+                            let f64_args: Vec<f64> = arguments
+                                .iter()
+                                .map(|v| match v {
+                                    Value::Number(n) => *n,
+                                    _ => unreachable!(),
+                                })
+                                .collect();
+                            let result = crate::native::call(function.pointer, &f64_args);
+                            stack.push(Value::Number(result));
+                            continue;
+                        }
+                        let arguments = stack.split_off(args_start);
                         stack.pop();
-                        let value = interp.call_value(Value::Jit(function), arguments, span)?;
+                        let value =
+                            interp.call_value(Value::Jit(function), arguments, span)?;
                         stack.push(value);
                     }
                     other => {

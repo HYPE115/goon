@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -34,7 +35,25 @@ pub struct Interpreter {
     pub memory_limit: u64,
     /// Statements/instructions left before the next memory check.
     pub memory_countdown: u32,
+    /// Cache for hot JIT compilation: maps a function pointer to its call count
+    /// and compiled native code (if any).
+    pub jit_cache: HashMap<usize, JitEntry>,
 }
+
+/// Cache for hot JIT compilation: maps a function pointer to its call count
+/// and compiled native code (if any).
+pub(crate) struct JitEntry {
+    pub(crate) call_count: u64,
+    pub(crate) jit: Option<crate::value::JitValue>,
+    /// Keeps the function alive while its JIT code is cached, so the
+    /// allocation address can never be reused by a different function.
+    #[allow(dead_code)]
+    pub(crate) keep: Option<crate::value::Value>,
+}
+
+/// Number of times a function must be called before the VM attempts to compile
+/// it to native x86-64 code.
+pub(crate) const JIT_THRESHOLD: u64 = 1;
 
 impl Interpreter {
     pub fn new(args: Vec<String>) -> Self {
@@ -52,6 +71,7 @@ impl Interpreter {
             max_depth: 3000,
             memory_limit: crate::memory::DEFAULT_LIMIT,
             memory_countdown: 0,
+            jit_cache: HashMap::new(),
         }
     }
 
@@ -651,7 +671,7 @@ impl Interpreter {
                         Some(span),
                     ));
                 }
-                Ok(Value::Number(function.invoke(&numbers)))
+                Ok(Value::Number(crate::native::call(function.pointer, &numbers)))
             }
             other => Err(GoonError::runtime(
                 format!("{} is not callable", type_name(&other)),
@@ -737,14 +757,29 @@ impl Interpreter {
             }
             Value::String(text) => {
                 let position = integer_index(index, span, "string index")?;
-                let chars: Vec<char> = text.chars().collect();
-                match normalize_index(chars.len(), position) {
-                    Some(position) => Ok(Value::string(chars[position].to_string())),
+                // ASCII strings are the common case (HTML, CSS, JS, source
+                // code): index the bytes directly instead of collecting every
+                // character into a Vec on each access.
+                let ascii = text.is_ascii();
+                let length = if ascii {
+                    text.len()
+                } else {
+                    text.chars().count()
+                };
+                match normalize_index(length, position) {
+                    Some(position) => {
+                        let character = if ascii {
+                            text.as_bytes()[position] as char
+                        } else {
+                            text.chars().nth(position).unwrap_or('\0')
+                        };
+                        Ok(Value::string(character.to_string()))
+                    }
                     None => Err(GoonError::runtime(
                         format!(
                             "index {} is out of bounds for a string of length {}",
                             position,
-                            chars.len()
+                            length
                         ),
                         Some(span),
                     )

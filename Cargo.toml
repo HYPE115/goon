@@ -12,3 +12,27 @@ path = "src/main.rs"
 [profile.release]
 opt-level = 3
 lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Smaller profile for the static Linux builds (Debian, Gentoo, Arch, Alpine,
+# Fedora, openSUSE, NixOS, ...).
+# Usage: cargo build --profile release_linux --target x86_64-unknown-linux-musl
+[profile.release_linux]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Dedicated 32-bit Windows profile (i686).
+# Usage: cargo build --profile release_win32 --target i686-pc-windows-msvc
+[profile.release_win32]
+inherits = "release"
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

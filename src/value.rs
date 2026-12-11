@@ -16,7 +16,7 @@ pub enum Value {
     Map(Rc<RefCell<MapData>>),
     Function(Rc<GoonFunction>),
     Native(Rc<NativeFunction>),
-    Jit(Rc<crate::native::JitFunction>),
+    Jit(JitValue),
     Canvas(Rc<RefCell<CanvasData>>),
 }
 
@@ -83,6 +83,19 @@ impl CanvasData {
             self.pixels[i + 3],
         ))
     }
+}
+
+/// A JIT-compiled function: a pointer to executable x86-64 machine code plus
+/// its arity. The memory is allocated with VirtualAlloc/mmap (executable) and
+/// is never freed for the lifetime of the process (hot JIT compilation only
+/// compiles a handful of hot functions, so the leak is bounded).
+#[derive(Clone, Debug)]
+pub struct JitValue {
+    pub name: String,
+    pub arity: usize,
+    pub pointer: *mut u8,
+    #[allow(dead_code)]
+    pub size: usize,
 }
 
 impl Value {
@@ -558,7 +571,7 @@ pub fn deep_equal(left: &Value, right: &Value) -> bool {
                 })
         }
         (Value::Function(a), Value::Function(b)) => Rc::ptr_eq(a, b),
-        (Value::Jit(a), Value::Jit(b)) => Rc::ptr_eq(a, b),
+        (Value::Jit(a), Value::Jit(b)) => a.pointer == b.pointer,
         (Value::Native(a), Value::Native(b)) => Rc::ptr_eq(a, b),
         (Value::Canvas(a), Value::Canvas(b)) => Rc::ptr_eq(a, b),
         _ => false,
