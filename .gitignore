@@ -1,7 +1,28 @@
+# Rust build output
 /target/
 installer/target/
-*.log
-.DS_Store
+/build/
+
+# Optional Chromium (CEF) runtime, loaded at run time
+/cef/
+*.cef.tar.bz2
+
+# Generated executables and logs
 goon-setup.exe
 goon.cmd
+*.log
+
+# Rendered images from the demos and probes
+*.bmp
+*.ppm
+
+# Output of examples/demo_web.goon
+/demo_web/
+demo_web.site.goon
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# The website is generated and published separately
 /website/

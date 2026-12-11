@@ -1,0 +1,101 @@
+// GOON benchmark: the same algorithms as bench_python.py and bench_node.js.
+//
+//   goon bench_goon.goon
+//
+// Every algorithm prints two lines:
+//   T.<name>=<milliseconds>   wall-clock time
+//   C.<name>=<value>          a correctness value
+
+function _time(name, action) {
+  let start = clock();
+  let value = action();
+  let elapsed = clock() - start;
+  print("T." + name + "=" + str(int(elapsed * 100) / 100));
+  print("C." + name + "=" + str(value));
+}
+
+function fib(n) {
+  let a = 0;
+  let b = 1;
+  for i in range(0, n) {
+    let t = (a + b) % 1000000;
+    a = b;
+    b = t;
+  }
+  return a;
+}
+_time("fib", function() { return fib(50000); });
+
+function bubbleSort(n) {
+  let arr = [];
+  for i in range(0, n) {
+    push(arr, n - i);
+  }
+  for i in range(0, n) {
+    for j in range(0, n - i - 1) {
+      if (arr[j] > arr[j + 1]) {
+        let t = arr[j];
+        arr[j] = arr[j + 1];
+        arr[j + 1] = t;
+      }
+    }
+  }
+  return arr[0];
+}
+_time("bubble", function() { return bubbleSort(2000); });
+
+function matMul(n) {
+  let a = [];
+  let b = [];
+  let c = [];
+  for i in range(0, n) {
+    push(a, []);
+    push(b, []);
+    push(c, []);
+    for j in range(0, n) {
+      push(a[i], 1);
+      push(b[i], 1);
+      push(c[i], 0);
+    }
+  }
+  for i in range(0, n) {
+    for j in range(0, n) {
+      let s = 0;
+      for k in range(0, n) {
+        s = s + a[i][k] * b[k][j];
+      }
+      c[i][j] = s;
+    }
+  }
+  return c[0][0];
+}
+_time("matmul", function() { return matMul(100); });
+
+function countPrimes(limit) {
+  let count = 0;
+  for n in range(2, limit) {
+    let prime = true;
+    let d = 2;
+    while (d * d <= n) {
+      if (n % d == 0) {
+        prime = false;
+        break;
+      }
+      d = d + 1;
+    }
+    if (prime) {
+      count = count + 1;
+    }
+  }
+  return count;
+}
+_time("primes", function() { return countPrimes(10000); });
+
+function stringLen() {
+  let s = "";
+  for i in range(0, 5000) {
+    s = s + "x";
+  }
+  return len(s);
+}
+_time("str", stringLen);

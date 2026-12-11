@@ -1,0 +1,218 @@
+// Aggregates the benchmark runs collected by benchmark.bat.
+//
+//   goon benchmark/report.goon <directory> <runs>
+//
+// <directory> holds goon.txt, py.txt and node.txt: the concatenated output of
+// every run. Each program prints T.<name>=<milliseconds> and
+// C.<name>=<value> lines.
+
+let paths = import("paths");
+
+let algorithms = ["fib", "bubble", "matmul", "primes", "str"];
+let labels = {
+  fib: "fibonacci",
+  bubble: "bubble sort",
+  matmul: "matrix multiply",
+  primes: "count primes",
+  str: "string concat",
+};
+let languages = ["GOON", "Python", "Node.js"];
+let files = ["goon.txt", "py.txt", "node.txt"];
+
+// ------------------------------- parsing -----------------------------------
+
+function _collect(text, prefix) {
+  let result = {};
+  for line in split(text, "\n") {
+    let clean = trim(line);
+    if (not startsWith(clean, prefix)) { continue; }
+    let rest = slice(clean, len(prefix), len(clean));
+    let equals = indexOf(rest, "=");
+    if (equals < 0) { continue; }
+    let key = slice(rest, 0, equals);
+    let value = num(slice(rest, equals + 1, len(rest)));
+    if (not has(result, key)) { result[key] = []; }
+    push(result[key], value);
+  }
+  return result;
+}
+
+// ------------------------------- statistics --------------------------------
+
+function _minimum(values) {
+  let best = values[0];
+  for value in values {
+    if (value < best) { best = value; }
+  }
+  return best;
+}
+
+function _average(values) {
+  let sum = 0;
+  for value in values {
+    sum += value;
+  }
+  return sum / len(values);
+}
+
+function _has(table, key) {
+  return table != nil and has(table, key) and len(table[key]) > 0;
+}
+
+function _minOf(table, key) {
+  if (not _has(table, key)) { return 0; }
+  return _minimum(table[key]);
+}
+
+function _avgOf(table, key) {
+  if (not _has(table, key)) { return 0; }
+  return _average(table[key]);
+}
+
+function _cell(table, key, kind) {
+  if (not _has(table, key)) { return "n/a"; }
+  if (kind == "min") { return _format(_minimum(table[key])); }
+  return _format(_average(table[key]));
+}
+
+// Short numbers keep two decimals below 10 ms, integers above.
+function _format(value) {
+  if (value < 10) {
+    return str(int(value * 100 + 0.5) / 100);
+  }
+  return str(int(value + 0.5));
+}
+
+// ------------------------------- formatting --------------------------------
+
+function _pad(text, width) {
+  let out = str(text);
+  while (len(out) < width) { out = " " + out; }
+  return out;
+}
+
+function _padRight(text, width) {
+  let out = str(text);
+  while (len(out) < width) { out = out + " "; }
+  return out;
+}
+
+function _ratio(numerator, denominator) {
+  if (denominator <= 0 or numerator <= 0) { return "n/a"; }
+  let scaled = int(numerator / denominator * 10 + 0.5);
+  return str(scaled / 10) + "x";
+}
+
+// -------------------------------- input ------------------------------------
+
+let argv = args();
+let directory = ".";
+let runs = 0;
+if (len(argv) > 0) { directory = argv[0]; }
+if (len(argv) > 1) { runs = num(argv[1]); }
+
+let times = [];
+let checks = [];
+let index = 0;
+while (index < len(languages)) {
+  let path = paths.joinPath([directory, files[index]]);
+  let text = "";
+  if (fileExists(path)) {
+    text = readFile(path);
+  }
+  push(times, _collect(text, "T."));
+  push(checks, _collect(text, "C."));
+  index += 1;
+}
+
+// -------------------------------- report -----------------------------------
+
+print("");
+print("=========================================================================");
+print(" BENCHMARK RESULTS");
+print("-------------------------------------------------------------------------");
+print(" languages: GOON, Python, Node.js");
+print(" runs     : " + str(runs) + " per language (warm-up excluded)");
+print(" values   : milliseconds, best run per algorithm");
+print("=========================================================================");
+print("");
+
+let header = _padRight("algorithm", 18);
+for language in languages {
+  header += _pad(language, 14);
+}
+header += _pad("GOON/Node", 12);
+print(header);
+print("-------------------------------------------------------------------------");
+
+let totalGoon = 0;
+let totalPython = 0;
+let totalNode = 0;
+for algorithm in algorithms {
+  let goonTime = _minOf(times[0], algorithm);
+  let pythonTime = _minOf(times[1], algorithm);
+  let nodeTime = _minOf(times[2], algorithm);
+  totalGoon += goonTime;
+  totalPython += pythonTime;
+  totalNode += nodeTime;
+  let line = _padRight(labels[algorithm], 18);
+  line += _pad(_cell(times[0], algorithm, "min"), 14);
+  line += _pad(_cell(times[1], algorithm, "min"), 14);
+  line += _pad(_cell(times[2], algorithm, "min"), 14);
+  line += _pad(_ratio(goonTime, nodeTime), 12);
+  print(line);
+}
+
+print("-------------------------------------------------------------------------");
+let totalLine = _padRight("total", 18);
+totalLine += _pad(_format(totalGoon), 14);
+totalLine += _pad(_format(totalPython), 14);
+totalLine += _pad(_format(totalNode), 14);
+totalLine += _pad(_ratio(totalGoon, totalNode), 12);
+print(totalLine);
+print("");
+
+// Averages are noisier than the best run, so they are a one-line summary.
+let averageGoon = 0;
+let averagePython = 0;
+let averageNode = 0;
+for algorithm in algorithms {
+  averageGoon += _avgOf(times[0], algorithm);
+  averagePython += _avgOf(times[1], algorithm);
+  averageNode += _avgOf(times[2], algorithm);
+}
+print("average total:  GOON=" + _format(averageGoon) + "ms" +
+  "  Python=" + _format(averagePython) + "ms" +
+  "  Node.js=" + _format(averageNode) + "ms");
+print("");
+
+print("correctness:");
+for algorithm in algorithms {
+  let line = "  " + _padRight(labels[algorithm], 16);
+  let first = nil;
+  let agree = true;
+  let missing = false;
+  for langIndex in range(0, len(languages)) {
+    let shown = "n/a";
+    if (_has(checks[langIndex], algorithm)) {
+      shown = str(int(checks[langIndex][algorithm][0]));
+    } else {
+      missing = true;
+    }
+    if (first == nil) {
+      first = shown;
+    } else if (shown != first) {
+      agree = false;
+    }
+    line += _padRight(languages[langIndex] + "=" + shown, 20);
+  }
+  if (missing) {
+    line += "?";
+  } else if (agree) {
+    line += "OK";
+  } else {
+    line += "MISMATCH";
+  }
+  print(line);
+}
+print("");

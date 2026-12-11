@@ -1,5 +1,9 @@
 # GOON
 
+<p align="center">
+  <img src="logo.png" alt="GOON logo" width="200">
+</p>
+
 **GOON** is a small, dynamically typed programming language with a clean English
 syntax, first-class functions, and ordered collections. The reference
 implementation is written in dependency-free Rust, and the language is being
@@ -59,6 +63,7 @@ Options are read before the file name:
 --sandbox                alias for --ring 3 (compute + console only)
 --allow <perm[,perm]>    grant permissions at startup
 --deny <perm[,perm]>     revoke permissions at startup
+--max-memory <size>      memory budget (default 2G; 0 removes it)
 --                       stop parsing options
 ```
 
@@ -77,6 +82,8 @@ a GOON installation:
 
 ```sh
 goon wrap app.goon                          # app.exe next to the source
+goon wrap myapp/                            # whole project: main.goon + all modules
+goon wrap myapp/ -o dist/myapp.exe --ring 2
 goon wrap app.goon -o dist/app.exe --ring 2 --deny net
 goon wrap app.goon --format iso              # ISO 9660 data image
 goon wrap app.goon --format zip              # ZIP archive
@@ -89,16 +96,23 @@ line argument is forwarded to the program through `args()`. The packaging
 options (`--ring`, `--allow`, `--deny`) become the program's default
 permission policy.
 
+When the input is a folder, `main.goon` is the entry point and every `.goon`
+file under it is embedded with the program. Imports then resolve from that
+bundle first, so the built executable is self-contained for the project
+(standard `lib/` modules still come from next to the executable unless the
+project vendors them).
+
 | Format | Contents |
 | --- | --- |
 | `exe` | Standalone executable (default) |
 | `iso` | ISO 9660 data image with the executable, the source, and a readme |
-| `zip` | ZIP archive with the same contents |
+| `zip` | ZIP archive with the same contents, plus the project files |
 
 `--gui` switches the PE subsystem to Windows GUI so no console window opens
 (useful with the `ui*` builtins). The ISO image is a data disc, not a bootable
-operating system. Imported modules are not bundled: ship the `.goon` files (or a
-`lib/` folder) next to the wrapped executable if the program uses `import`.
+operating system. For a single-file build, imported modules are not bundled:
+ship the `.goon` files (or a `lib/` folder) next to the wrapped executable if
+the program uses `import`; build the project folder instead to bundle them.
 
 ## Installing
 
@@ -361,13 +375,15 @@ if (not result.ok) {
 | Math | `range`, `abs`, `min`, `max`, `round`, `floor`, `ceil`, `sqrt`, `pow`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `log`, `log2`, `log10`, `exp`, `clamp`, `hypot`, `sign`, `isNaN`, `isFinite`, `random` |
 | System / FS | `clock`/`time`, `sleep`, `args`, `exePath`, `scriptPath`, `cwd`, `chdir`/`cd`, `readFile`, `writeFile`, `copyFile`/`cp`, `fileExists`, `readDir`, `mkdir`, `mkdirAll`, `removeFile`/`rm`, `removeDir`/`rmdir`, `rename`/`moveFile`, `getEnv`, `envVars` |
 | Process / Net | `exec`/`runCommand`, `httpRequest`/`fetch`, `httpListen`, `httpAccept`, `httpRespond`, `httpClose`, `httpUpgrade`, `wsConnect`, `wsSend`, `wsReceive`, `wsClose` |
-| Graphics (2D) | `gfxCreate`/`canvas`, `gfxWidth`, `gfxHeight`, `gfxClear`, `gfxSet`, `gfxGet`, `gfxLine`, `gfxRect`, `gfxFillRect`, `gfxCircle`, `gfxFillCircle`, `gfxSave` |
-| GUI (Win32) | `uiWindow`, `uiWindowStyled`/`uiWindowEx`, `uiTheme`, `uiLabel`, `uiInput`, `uiText`/`uiLog`, `uiCheckbox`, `uiButton`, `uiPanel`, `uiCanvas`, `uiProgress`, `uiStyle`, `uiSetText`, `uiGetText`, `uiSetChecked`, `uiChecked`, `uiSetProgress`, `uiSetEnabled`, `uiSetFocus`, `uiSetFont`, `uiClick`, `uiMove`, `uiSetVisible`, `uiSetCursor`, `uiInvalidate`, `uiSetTimer`, `uiStopTimer`, `uiMinimize`, `uiMaximize`, `uiRestore`, `uiContentSize`, `uiScreenSize`, `uiDpi`, `uiClose`, `uiRun`, `uiMessage`, `uiError`, `uiAsk`, `uiChooseFolder`, `uiChooseFile`, `uiSaveFile`, `uiOpenUrl`, `uiSetClipboard`, `uiGetClipboard` |
+| Graphics (2D) | `gfxCreate`/`canvas`, `gfxWidth`, `gfxHeight`, `gfxClear`, `gfxSet`, `gfxGet`, `gfxLine`, `gfxRect`, `gfxFillRect`, `gfxCircle`, `gfxFillCircle`, `gfxSave`, `imageDecode`/`decodeImage` |
+| GUI (Win32) | `uiWindow`, `uiWindowStyled`/`uiWindowEx`, `uiTheme`, `uiLabel`, `uiInput`, `uiText`/`uiLog`, `uiCheckbox`, `uiButton`, `uiPanel`, `uiCanvas`, `uiWebview`, `uiProgress`, `uiStyle`, `uiSetText`, `uiGetText`, `uiSetChecked`, `uiChecked`, `uiSetProgress`, `uiSetEnabled`, `uiSetFocus`, `uiSetFont`, `uiClick`, `uiMove`, `uiSetVisible`, `uiSetCursor`, `uiInvalidate`, `uiSetTimer`, `uiStopTimer`, `uiMinimize`, `uiMaximize`, `uiRestore`, `uiContentSize`, `uiScreenSize`, `uiDpi`, `uiClose`, `uiRun`, `uiMessage`, `uiError`, `uiAsk`, `uiChooseFolder`, `uiChooseFile`, `uiSaveFile`, `uiOpenUrl`, `uiSetClipboard`, `uiGetClipboard`, `uiWebviewNavigate`, `uiWebviewHtml`, `uiWebviewEval`, `uiWebviewUrl`, `uiWebviewTitle`, `uiWebviewReady`, `uiWebviewReload`, `uiWebviewBack`, `uiWebviewForward`, `uiWebviewStop`, `uiWebviewFocus`, `uiWebviewMessages`, `micDevices`/`microphoneDevices`, `micStart`, `micStop`, `micLevel`, `micTime`, `micState`, `micCancel` |
 | UI drawing | `uiDrawClear`, `uiFillRect`, `uiDrawRect`, `uiFillRoundRect`, `uiDrawRoundRect`, `uiDrawLine`, `uiDrawCircle`, `uiFillCircle`, `uiDrawEllipse`, `uiFillEllipse`, `uiDrawText`, `uiTextSize`, `uiDrawGradient`, `uiDrawImage` |
 | Modules | `import`/`require` |
 | Permissions | `perm`/`permission`, `permissions`, `ring`, `setRing`, `grant`/`grantPerm`, `revoke`/`revokePerm`, `sandbox`/`dropPrivileges`, `isAdmin`, `requirePerm`/`needPerm` |
 | Diagnostics | `error`, `assert`, `try` |
+| Hardware | `hardware`/`systemInfo` (CPU, memory, GPUs, displays, keyboard/mouse, audio encoders/decoders, battery) |
 | Native code | `nativeCompile`/`jit` (JIT-compiles a straight-line numeric function to x86-64 machine code) |
+| Bytecode | `runBytecode` (runs a chunk compiled by GOON, used by `selfhost/compiler.goon`) |
 
 Math constants: `PI`, `E`, `TAU`, `INFINITY`, `NAN`. Ring constants:
 `RING_KERNEL` (0), `RING_SYSTEM` (1), `RING_USER` (2), `RING_SANDBOX` (3).
@@ -377,6 +393,12 @@ Math constants: `PI`, `E`, `TAU`, `INFINITY`, `NAN`. Ring constants:
 `exec(command, [args...])` returns `{ok, status, stdout, stderr}`. `httpRequest(url)` or `httpRequest({url, method, headers, body, timeout})` performs an HTTP/1.1 request and returns `{ok, status, body, headers}` (HTTPS is not built in; use `exec("curl", ...)` for HTTPS). `jsonParse`/`jsonStringify` map JSON objects to GOON maps and arrays to GOON lists.
 
 Graphics: `gfxCreate(width,height,color?)` returns a canvas (`color` = `[r,g,b]`, `[r,g,b,a]`, `"#RRGGBB"`, or number). Drawing primitives: `gfxSet/Get`, `gfxLine`, `gfxRect/gfxFillRect`, `gfxCircle/gfxFillCircle`, `gfxClear`. `gfxSave(canvas, "out.bmp" | "out.ppm")` writes the image.
+`imageDecode(bytes)` decodes PNG, JPEG, GIF, BMP or TIFF through the platform
+codec (GDI+ on Windows) and returns `{width, height, frames, pixels}` with
+`[r,g,b,a]` pixels, or `nil` when no native codec is available. The `png` and
+`jpeg` modules use it automatically and fall back to their pure GOON decoders
+elsewhere; `gif` keeps its pure decoder, which reproduces animation, delays and
+disposal exactly.
 
 GUI: `uiWindow(title, width, height)` opens a native Win32 window and returns a
 handle. Add controls with `uiLabel`, `uiInput`, `uiText` (read-only log),
@@ -463,12 +485,165 @@ uiRun(app, function(event) {
 
 Drawing helpers: `uiDrawClear`, `uiFillRect`, `uiDrawRect`, `uiFillRoundRect`,
 `uiDrawRoundRect`, `uiDrawLine`, `uiDrawCircle`, `uiFillCircle`,
-`uiDrawEllipse`, `uiFillEllipse`, `uiDrawGradient`, and `uiDrawImage` (BMP
-files). `uiDrawText(canvas, text, x, y, color, options?)` accepts `font`, `size`,
+`uiDrawEllipse`, `uiFillEllipse`, `uiDrawGradient`, and `uiDrawImage`.
+`uiDrawImage(canvas, path, x, y, width?, height?)` loads PNG, JPEG, GIF,
+BMP and TIFF files through GDI+ and scales them with high-quality
+interpolation (BMP/ICO fall back to the Win32 loader). `uiDrawText(canvas, text, x, y, color, options?)` accepts `font`, `size`,
 `bold`, `italic`, `align`, `valign`, `width`, `height`, and `wrap`; it returns
 `{width, height}`. `uiTextSize(text, options?)` measures text without drawing.
 Colors and fonts are cached, and the toolkit has no external Rust
 dependencies. It is Windows-only.
+
+### Embedded webview
+
+`uiWebview(parent, x, y, width, height, background?)` embeds a browser panel.
+By default it hosts the MSHTML engine that ships with Windows (no runtime or
+extra DLL needed) in IE11 document mode. If a Chromium Embedded Framework (CEF)
+runtime is available, the panel uses Chromium instead (see below). The
+`desktop` module wraps the builtins:
+
+```goon
+let desktop = import("desktop");
+let view = desktop.webview(app, 20, 20, 600, 400, {
+  html: "<h1>Hello</h1>",
+  background: "#0B0D12",
+});
+desktop.webviewNavigate(view, "https://example.com"); // URL, file or host name
+desktop.webviewHtml(view, "<p>New page</p>", nil);
+desktop.webviewEval(view, "document.title");          // text, or nil while loading
+desktop.webviewState(view);                           // {url, title, ready}
+desktop.webviewReload(view);
+desktop.webviewBack(view);
+desktop.webviewForward(view);
+desktop.webviewStop(view);
+desktop.webviewFocus(view);
+desktop.webviewClose(view);
+```
+
+`webviewEval` returns the value of the last expression as text (numbers,
+strings and booleans); use `JSON.stringify(...)` to move structured data.
+`ready` stays false while the document loads, so poll `webviewState` from a
+timer (`event.key` is the timer id) before calling into the page. The view is a
+native child window: move and resize it with `uiMove`, hide it with
+`uiSetVisible`, and close it with `uiClose`. `base` (a folder or URL) resolves
+relative links and assets inside `html`. Elsewhere the UI builtins report that
+the interface is only available on Windows, like the rest of the toolkit.
+
+### Chromium backend (CEF)
+
+The webview can run on Chromium through CEF instead of MSHTML. CEF is loaded at
+run time, so GOON builds and runs without it; put `libcef.dll`, `chrome_elf.dll`,
+the `.pak` files, `icudtl.dat`, `v8_context_snapshot.bin` and `locales/` in one
+folder and point to it:
+
+```
+set GOON_CEF_PATH=C:\path\to\cef
+goon examples/demo_electron.goon
+```
+
+A `cef` folder next to `goon.exe` (or the executable folder itself) is also
+detected. The runtime is checked against the CEF API version GOON was written
+for (CEF 158, API 15800) using its API hash: a different CEF build is refused
+with an explicit error instead of being driven with the wrong memory layout,
+and the MSHTML view remains available by unsetting `GOON_CEF_PATH`.
+
+Notes:
+
+- 64-bit Windows only; the 32-bit build keeps MSHTML.
+- `webviewEval` cannot return a value with CEF: Chromium runs script
+  asynchronously, so it returns nil (the script still executes). `webviewState`
+  (`url`, `title`, `ready`) works, and so does the Electron-style bridge:
+  `webPoll` collects the page's messages through the console, one tick behind.
+- CEF itself has no telemetry. To use a privacy-patched Chromium, build CEF
+  from that Chromium source and point `GOON_CEF_PATH` at the result; check the
+  license of the patches you use.
+- The runtime is large (hundreds of MB); it is not bundled with GOON.
+
+### Audio devices and microphone capture
+
+`hardware()` lists the audio devices of the machine under `audio`:
+
+```goon
+let hw = import("hardware");
+let info = hw.info();
+for device in info.audio.output {   // headsets and speakers: decoders
+  print(device.name, device.kind, device.role, device.channels);
+}
+for device in info.audio.input {    // microphones: encoders
+  print(device.name, device.formats);
+}
+print(hw.audioSummary(info));       // "out ... / in ..."
+```
+
+Each device has `id`, `name`, `direction` (`"output"` or `"input"`), `role`
+(`"decoder"` or `"encoder"`), `kind` (`"headset"`, `"speaker"` or
+`"microphone"`), `channels`, `formats` (the wave formats it can play or
+record), `manufacturer`, `product`, `version` and `default`; playback devices
+also list `controls` (volume, balance, pitch, playback rate). The helpers
+`hw.speakers(info)`, `hw.microphones(info)`, `hw.hasMicrophone(info)` and
+`hw.hasHeadset(info)` narrow that list.
+
+`micStart(options?)` records 16-bit PCM from a capture device and returns a
+recorder handle (`micDevices()` lists the devices). Options: `sampleRate`
+(8000..192000, default 44100), `channels` (1..8, default 1), `seconds`
+(buffer length, 1..600, default 10) and `device` (an index). The `desktop`
+module wraps it (`recordStart` requires its options argument; pass `nil` for
+the defaults):
+
+```goon
+let desktop = import("desktop");
+let audio = import("audio");
+let rec = desktop.recordStart({seconds: 5});
+let state = desktop.recordState(rec);  // {recording, done, seconds, level, ...}
+desktop.recordLevel(rec);              // peak 0..1
+desktop.recordTime(rec);               // seconds captured
+let clip = desktop.recordStop(rec);    // {sampleRate, channels, bits, samples}
+writeFile("voice.wav", audio.encodeWav(clip));
+desktop.recordCancel(rec);             // stop and discard
+```
+
+`recordState(rec).done` turns true when the buffer is full, so a UI timer can
+show a meter and stop automatically. Recording needs the `ui` permission and is
+Windows-only; elsewhere the calls report that capture is unavailable.
+
+### Web apps (Electron-style)
+
+`desktop.browser(title, width, height, options)` creates a window whose whole
+content is a webview, and `desktop.webRun(host, handler)` drives it with a
+two-way bridge, the way Electron pairs a `BrowserWindow` with IPC:
+
+```goon
+let desktop = import("desktop");
+let host = desktop.browser("App", 900, 600, {html: page});
+desktop.webRun(host, function(event) {
+  if (event.type == "message" and event.channel == "paste") {
+    return desktop.paste();          // the reply reaches goon.invoke()
+  }
+  if (event.type == "tick") {
+    desktop.webSend(host.view, "clock", clock());
+  }
+  return nil;
+});
+```
+
+In the page (the bridge is injected automatically into `html`):
+
+```js
+goon.send("log", "hello");                     // fire and forget
+goon.invoke("paste", null, function (text) {   // request / reply
+  console.log(text);
+});
+goon.on("clock", function (seconds) { /* ... */ });  // from webSend()
+```
+
+The handler receives `{type: "ready", url}`, `{type: "message", id, channel,
+data}` and `{type: "tick"}` (about every 60 ms); for a message with an `id`, its
+return value is sent back to the page callback. `webSend(view, channel, data)`
+pushes an event to `goon.on` listeners, `webPoll(view)` drains pending messages,
+and `webReply(view, id, value)` answers one manually. The webview follows window
+resizes. For pages loaded from a URL or a file, the bridge is installed once the
+page finishes loading; `bridgeHtml(html)` and `bridgeScript()` wire up pages you
+load yourself with `webview()`.
 
 `range` accepts one to three arguments (`range(stop)`, `range(start, stop)`,
 `range(start, stop, step)`). `min` and `max` accept either several numbers or a
@@ -547,21 +722,54 @@ the host runtime, so both engines share the same permission state.
 ## Standard library
 
 GOON ships a library of plain `.goon` modules in `lib/`. Load one with
-`import(name)`, which returns a map of the module's public definitions:
+`import(name)`, which returns a map of the module's public definitions, or with
+an import statement that binds it for you:
 
 ```goon
-let c = import("collections");
-let s = import("strings");
+import {collections};
+import {padLeft} from "strings";
 
-print(c.map([1, 2, 3], function(n) { return n * 2; }));
-print(s.padLeft("7", 3));
+print(collections.map([1, 2, 3], function(n) { return n * 2; }));
+print(padLeft("7", 3));
 ```
+
+`import {collections};` is sugar for `let collections = import("collections");`
+and `import {padLeft} from "strings";` binds one export directly. Both forms
+bind a single name per statement, so write one import per line.
 
 Names starting with `_` stay private to the module. A module runs once and is
 cached, so its state is shared by every later `import`. Modules are searched
-next to the running script, in the current directory, and in `lib/`; an
-explicit path such as `import("lib/csv.goon")` also works. Importing needs the
-`fs.read` permission.
+next to the importing module and the running script, in the current directory,
+and in `lib/`; an explicit path such as `import("lib/csv.goon")` also works.
+Importing needs the `fs.read` permission.
+
+### Multi-file projects
+
+A project is a folder with a `main.goon` entry point and any number of `.goon`
+files:
+
+```
+myapp/
+  main.goon
+  ui/window.goon
+  ui/button.goon
+  models/user.goon
+```
+
+```goon
+// main.goon
+import {make} from "ui/window";
+import {greet} from "models/user";
+
+// ui/window.goon: relative imports resolve next to this file
+import {render} from "./button";
+function make(text) { return render(text); }
+```
+
+`import("ui")` loads `ui/index.goon` when it exists, so a folder can be a
+package. Run the project with `goon myapp/main.goon`, and build the whole
+folder with `goon build myapp/` (see below): every `.goon` file is bundled into
+the executable, so imports keep working when it is moved elsewhere.
 
 | Module | Contents |
 | --- | --- |
@@ -599,18 +807,25 @@ explicit path such as `import("lib/csv.goon")` also works. Importing needs the
 | `db` | `open`, `memory`, `save`, `exec`, `query`, `tables`, `schema` (single-table SQL engine persisted as JSON: CREATE/DROP/INSERT/SELECT/UPDATE/DELETE, WHERE, ORDER BY, LIMIT, aggregates) |
 | `worker` | `pool`, `map`, `parallel`, `series`, `retry`, `background`, `debounce`, `throttle` (cooperative workers on the async loop; GOON has no OS threads) |
 | `shell` | `exec`, `output`, `status`, `lines`, `shell`, `pipe`, `spawn`, `which`, `allowed` (command execution behind the `process` permission; cmd/sh pipelines, cooperative spawn) |
-| `desktop` | `app`, `centered`, `alert`, `showError`, `ask`, `pickFile`, `pickFolder`, `saveFile`, `copy`, `paste`, `openUrl`, `screen`, `dpi`, `minimize`, `maximize`, `restore`, `close`, `center`, `run`, `timer`, `panel`, `field`, `primaryButton`, `secondaryButton`, `ghostButton`, `status` (Win32 desktop apps) |
-| `game` | `rectangle`, `overlap`, `containsPoint`, `distance`, `lerp`, `keyboard`, `run`, `fps`, `camera`, `tilemap`, `tileAt`, `tileIndexAt`, `tileRect`, `animation`, `frameAt`, `particles` (canvas game loop and helpers) |
+| `desktop` | `app`, `centered`, `alert`, `showError`, `ask`, `pickFile`, `pickFolder`, `saveFile`, `copy`, `paste`, `openUrl`, `screen`, `dpi`, `minimize`, `maximize`, `restore`, `close`, `center`, `run`, `timer`, `panel`, `field`, `primaryButton`, `secondaryButton`, `ghostButton`, `status`, `checkbox`, `progress`, `textArea`, `badge`, `separator`, `webview`, `webviewNavigate`, `webviewHtml`, `webviewEval`, `webviewState`, `webviewUrl`, `webviewTitle`, `webviewReady`, `webviewReload`, `webviewBack`, `webviewForward`, `webviewStop`, `webviewFocus`, `webviewClose`, `microphone`, `recordStart`, `recordStop`, `recordLevel`, `recordTime`, `recordState`, `recordCancel`, `browser`, `webRun`, `webSend`, `webPoll`, `webReply`, `bridgeScript`, `bridgeHtml`, `column`, `row`, `animator`, `slideIn`, `progressTo`, `countUp`, `typewriter`, `toast` (Win32 desktop apps, layout, embedded webviews, microphone capture, an Electron-style web bridge and timer-based effects) |
+| `game` | `rectangle`, `overlap`, `containsPoint`, `distance`, `lerp`, `clamp01`, `approach`, `wrap`, `pingPong`, `smoothStep`, `angleTo`, `circleOverlap`, `hits`, `keyboard`, `run`, `fps`, `camera`, `tilemap`, `tileAt`, `tileIndexAt`, `tileRect`, `animation`, `frameAt`, `linear`, `easeInQuad`, `easeOutQuad`, `easeInOutQuad`, `easeInCubic`, `easeOutCubic`, `easeInOutCubic`, `easeOutBack`, `easeOutElastic`, `tween`, `shake`, `particles`, `particlesWith` (canvas game loop, geometry, easing and particles) |
+| `3d` | `vec`, `add`, `sub`, `mul`, `dot`, `cross`, `magnitude`, `normalize`, `lerp`, `color`, `mesh`, `object`, `place`, `scene`, `box`, `cube`, `sphere`, `cylinder`, `cone`, `plane`, `torus`, `pyramid`, `camera`, `project`, `renderUi`, `renderCanvas`, `renderBmp`, `show` (software 3D: triangle meshes, perspective camera, flat-shaded painter's renderer to a window canvas, an offscreen canvas or a BMP file) |
+| `grid` | `create`, `fromData`, `width`, `height`, `size`, `index`, `get`, `set`, `contains`, `sample`, `fill`, `clear`, `copyInto`, `clone`, `forEach`, `interior`, `total`, `minimum`, `maximum`, `mean`, `peak`, `addConstant`, `scale`, `addScaled` (2D scalar fields stored as flat lists, with bilinear sampling and statistics) |
+| `fields` | `gradient`, `divergence`, `curl`, `laplacian`, `advect`, `boundary` (finite-difference operators and semi-Lagrangian advection for grid fields) |
+| `solver` | `jacobi`, `gaussSeidel`, `poisson`, `project`, `projectInto`, `diffuse` (iterative Poisson/Laplace solves, incompressible velocity projection, diffusion) |
+| `fieldview` | `viridis`, `inferno`, `magma`, `turbo`, `ice`, `lava`, `grayscale`, `ramp`, `renderCanvas`, `renderUi`, `renderBmp`, `renderChannelsCanvas`, `renderChannelsUi`, `renderChannelsBmp` (colormaps and field rendering to a canvas or BMP) |
+| `fluid` | `smoke`, `reset`, `step`, `splat`, `totalDye`, `maxSpeed`, `color`, `renderCanvas`, `renderUi`, `renderBmp`, `show` (2D incompressible Navier-Stokes built from grid/fields/solver/fieldview; interactive window, offscreen canvas or BMP) |
 | `pm` | `path`, `config`, `setConfig`, `registries`, `addRegistry`, `list`, `installed`, `info`, `search`, `install`, `remove`, `update`, `pathFor`, `use` (package manager; also available as `goon pm <command>`) |
 | `svg` | `document`, `escape`, `attrs`, `empty`, `container`, `rect`, `circle`, `ellipse`, `line`, `path`, `polygon`, `polyline`, `text`, `group`, `defs`, `styleSheet`, `linearGradient`, `verticalGradient`, `points` |
 | `ascii` | `bar`, `sparkline`, `progress`, `rule`, `box` |
 | `geometry` | `point`, `add`, `subtract`, `scale`, `magnitude`, `normalize`, `dot`, `distance`, `manhattan`, `midpoint`, `lerp`, `angle`, `rotate`, `rotateAround`, `radians`, `degrees`, `rect`, `center`, `containsPoint`, `intersects`, `union`, `circle`, `circleContains`, `polygonArea`, `boundingBox` |
 | `image` | `create`, `blank`, `get`, `set`, `fill`, `fillRect`, `drawRect`, `line`, `circle`, `fillCircle`, `gradient`, `resize`, `crop`, `blur`, `rotate`, `flatten`, `toBmp`, `saveBmp`, `toPpm`, `savePpm` |
-| `html` | `escape`, `raw`, `text`, `render`, `tag`, `voidTag`, `document`, `link`, `image`, `list`, `table`, `tableWith`, `form`, `input`, `select`, `textarea`, `script`, `inlineScript`, `audio`, `style`, `meta`, `stylesheet` |
-| `css` | `declarations`, `rule`, `classRule`, `media`, `keyframes`, `variables`, `stylesheet`, `important`, `fontFace`, `importRule`, `cursorImage`, `cursorImageAt`, `cursorRule`, `cursorRuleAt`, `scrollbar`, `scrollbarHidden`, `scrollBehavior`, `scrollSnap`, `minify`, `parse` |
-| `web` | `template`, `urlEncode`, `urlDecode`, `queryString`, `parseQuery`, `slug`, `page`, `pageWithHead`, `meta`, `stylesheetLink`, `script`, `nav`, `inject`, `fromFile`, `bundle`, `build`, `writeSite` |
+| `html` | `escape`, `raw`, `text`, `render`, `tag`, `voidTag`, `document`, `documentLang`, `doctype`, `viewport`, `icon`, `link`, `image`, `list`, `table`, `tableWith`, `form`, `input`, `select`, `textarea`, `script`, `inlineScript`, `audio`, `style`, `meta`, `stylesheet`, `classes`, `attrs`, `fragment`, `div`, `span`, `p`, `section`, `header`, `footer`, `main`, `nav`, `article`, `aside`, `h1`, `h2`, `h3`, `h4`, `h5`, `h6`, `ul`, `ol`, `li`, `strong`, `em`, `code`, `pre`, `blockquote`, `label`, `button`, `figure`, `figcaption`, `br`, `hr` |
+| `css` | `declarations`, `rule`, `classRule`, `media`, `keyframes`, `variables`, `stylesheet`, `important`, `fontFace`, `importRule`, `cursorImage`, `cursorImageAt`, `cursorRule`, `cursorRuleAt`, `scrollbar`, `scrollbarHidden`, `scrollBehavior`, `scrollSnap`, `minify`, `parse`, `inline`, `hover`, `focus`, `focusVisible`, `active`, `disabled`, `mediaMax`, `mediaMin`, `dark`, `light`, `container`, `supports`, `transitionValue`, `transition`, `transformValue`, `shadow`, `gradient`, `flex`, `grid`, `size`, `reset`, `srOnly`, `animationValue`, `effect`, `fadeIn`, `fadeOut`, `slideUp`, `slideDown`, `slideInLeft`, `slideInRight`, `zoomIn`, `pulse`, `float`, `bounce`, `spin`, `shake`, `glow`, `blink`, `shimmer` |
+| `web` | `template`, `urlEncode`, `urlDecode`, `queryString`, `parseQuery`, `slug`, `page`, `pageWithHead`, `meta`, `viewport`, `stylesheetLink`, `script`, `nav`, `inject`, `fromFile`, `bundle`, `build`, `writeSite` |
+| `site` | `collect`, `source`, `pack`, `extract`, `find`, `handler`, `serve`, `main` (compile a whole site folder, assets included, into one .goon file that serves or extracts it) |
 | `router` | `new`, `match`, `matchQuery`, `params`, `query` |
-| `server` | `create`, `listen`, `route`, `get`, `post`, `middleware`, `static`, `staticAt`, `json`, `html`, `text`, `status`, `cors`, `corsWith` |
+| `server` | `create`, `listen`, `route`, `get`, `post`, `middleware`, `static`, `staticAt`, `json`, `html`, `text`, `status`, `cors`, `corsWith`, `mimeType` |
 | `cookie` | `parse`, `get`, `set`, `setWith`, `clear`, `clearWith`, `sign`, `verify` |
 | `session` | `middleware`, `middlewareWith`, `get`, `set`, `clear`, `sign`, `verify` |
 | `websocket` | `connect`, `connectWith`, `accept`, `send`, `onMessage`, `listen`, `close` |
@@ -621,7 +836,7 @@ explicit path such as `import("lib/csv.goon")` also works. Importing needs the
 | `arena` | `create`, `capacity`, `used`, `remaining`, `stats`, `tryAlloc`, `alloc`, `free`, `reset`, `resetPeak` |
 | `memory` | `usage`, `bytes`, `format`, `limit` |
 | `scheduler` | `every`, `at`, `cron`, `cancel`, `pending`, `jobs`, `run`, `matches` |
-| `js` | `indent`, `onReady`, `query`, `queryAll`, `on`, `text`, `html`, `console`, `fetchJson`, `media`, `playMedia`, `pauseMedia`, `toggleMedia`, `stopMedia`, `setVolume`, `muteMedia`, `unmuteMedia`, `seekMedia`, `loopMedia`, `onMediaEnded`, `playSound`, `clickSound`, `scrollTo`, `scrollIntoView`, `onScroll`, `scrollProgress` |
+| `js` | `indent`, `onReady`, `query`, `queryAll`, `on`, `onAll`, `delegate`, `text`, `html`, `console`, `fetchJson`, `fetchText`, `media`, `playMedia`, `pauseMedia`, `toggleMedia`, `stopMedia`, `setVolume`, `muteMedia`, `unmuteMedia`, `seekMedia`, `loopMedia`, `onMediaEnded`, `playSound`, `clickSound`, `scrollTo`, `scrollIntoView`, `onScroll`, `scrollProgress`, `style`, `setAttr`, `addClass`, `removeClass`, `toggleClass`, `toggleOnClick`, `show`, `hide`, `removeElement`, `append`, `animate`, `reveal`, `debounce`, `throttle`, `onClick`, `copyText`, `store`, `load`, `forget` |
 | `android` | `packagePath`, `manifest`, `activity`, `settingsGradle`, `rootBuildGradle`, `appBuildGradle`, `gradleProperties`, `stringsXml`, `readme`, `scaffold` |
 | `testing` | `test`, `describe`, `beforeEach`, `afterEach`, `expect`, `mock`, `spyOn`, `withSnapshots`, `assertEquals`, `assertTrue`, `assertFalse`, `assertNotNil`, `summary`, `exitWithSummary` |
 | `algo` | `quickSort`, `mergeSort`, `heapSort`, `binarySearch`, `kmpSearch`, `bfs`, `dfs`, `components`, `dijkstra`, `aStar`, `permutations`, `combinations`, `cartesian` |
@@ -653,6 +868,45 @@ explicit path such as `import("lib/csv.goon")` also works. Importing needs the
 | `yaml` | `parseYaml`, `toYaml` |
 
 `goon lib/selftest.goon` runs the library self-test on both engines.
+
+### Field simulation
+
+Grid-based simulations (fluids, heat flow, waves, reaction-diffusion) are built
+from four small modules instead of one big engine:
+
+- `grid` — 2D scalar fields stored as flat lists: `create`, `get`/`set`,
+  `sample` (bilinear), `clone`, iteration (`forEach`/`interior`) and statistics.
+- `fields` — finite-difference `gradient`, `divergence`, `curl`, `laplacian`,
+  semi-Lagrangian `advect`, and `boundary` wall conditions.
+- `solver` — iterative `jacobi`/`gaussSeidel`/`poisson` solves, `project` to make
+  a velocity field divergence-free, and `diffuse`.
+- `fieldview` — colormaps (`viridis`, `inferno`, ...) and `renderCanvas` /
+  `renderUi` / `renderBmp` for scalar fields, plus `renderChannels*` for RGB.
+
+```goon
+let grid = import("grid");
+let fields = import("fields");
+let solver = import("solver");
+let view = import("fieldview");
+
+let u = grid.create(64, 64, 0);   // horizontal velocity
+let v = grid.create(64, 64, 0);   // vertical velocity
+// fill u and v, then make the flow incompressible:
+solver.project(u, v, 40);
+
+// Visualise the speed with a colormap.
+let speed = grid.create(64, 64, 0);
+for y in range(0, 64) {
+  for x in range(0, 64) {
+    grid.set(speed, x, y,
+      abs(grid.get(u, x, y)) + abs(grid.get(v, x, y)));
+  }
+}
+view.renderBmp("speed.bmp", speed, 512, 512, {map: view.inferno});
+```
+
+The `fluid` module is a complete example assembled from these blocks (and a
+starting point to copy).
 
 ### Websites and Android apps
 
@@ -694,6 +948,27 @@ web.build("site", {html: "<p>split</p>", inline: false});
 // Load an existing page, add assets, write it back.
 let page = web.inject(web.fromFile("old.html"), "body { margin: 0; }", "console.log('hi');");
 ```
+
+A whole site can be compiled into one `.goon` file with `site.pack`. The folder
+(HTML, CSS, JS and any `assets/` such as images, sounds or fonts) is embedded as
+native GOON data - text as strings, binary files as base64 - and the generated
+program serves it or extracts it:
+
+```goon
+let site = import("site");
+site.pack("public", "mysite.goon", {});   // 3 files -> one .goon
+```
+
+```bash
+goon mysite.goon                 # serve on http://127.0.0.1:8080
+goon mysite.goon --port 3000
+goon mysite.goon --host 0.0.0.0
+goon mysite.goon --extract out    # write the files back to disk
+```
+
+The generated file is ordinary GOON: a `files` list of `{path, encoding,
+content}` maps plus `site.main(files, args())`. `site.handler(files)` returns
+the request handler if you want to mount the embedded site in your own server.
 
 `android.scaffold(dir, config)` generates a complete Android Studio project
 whose UI is a WebView loading `app/src/main/assets/index.html`:
@@ -835,8 +1110,9 @@ print(arena.stats(pool));                   // {capacity, used, remaining, peak,
 arena.free(pool, block);
 ```
 
-The interpreter heap is garbage collected and cannot be capped; the arena
-limits what a program tracks itself (buffers, uploads, caches).
+Private memory is capped at 2 GB by default (`goon --max-memory <size>`, `0`
+removes it); the arena limits what a program tracks itself (buffers, uploads,
+caches).
 
 ### Scheduling
 
@@ -892,6 +1168,24 @@ goon selfhost/bootstrap.goon my-program.goon # any deterministic script
 Each stage-2 run is about 400x slower than the native engine, so the check
 takes a few minutes. Graphical and interactive examples are skipped.
 
+`selfhost/compiler.goon` is the compiler written in GOON. It reuses the same
+lexer and parser, lowers the AST to the bytecode of the native stack VM and
+hands the chunk to `runBytecode`, so the compiler is ordinary GOON code running
+on a small native core:
+
+```sh
+goon selfhost/compiler.goon examples/fibonacci.goon
+```
+
+It compiles itself: the first stage compiles the compiler, the second stage is
+that compiled compiler compiling itself again, and every stage must print what
+the native engine prints:
+
+```sh
+goon selfhost/compiler.goon selfhost/compiler.goon examples/fibonacci.goon
+goon selfhost/compiler.goon selfhost/compiler.goon selfhost/compiler.goon examples/fibonacci.goon
+```
+
 Bootstrap progress:
 
 1. **Native interpreter in Rust** — complete.
@@ -899,7 +1193,9 @@ Bootstrap progress:
    the test suite.
 3. **Self-hosted interpreter running itself** — works, and is checked by
    `selfhost/bootstrap.goon`.
-4. **Native compiler and full bootstrap** — planned.
+4. **Compiler written in GOON** — `selfhost/compiler.goon` compiles the whole
+   language to the native VM's bytecode, compiles itself, and runs on the VM.
+   A native backend (machine code instead of bytecode) is still planned.
 
 ## Project layout
 
@@ -925,9 +1221,10 @@ examples/
   hello.goon  fizzbuzz.goon  fibonacci.goon
   collections.goon  closures.goon  strings.goon
   robust.goon  showcase.goon  mini_os.goon
-  ui_gallery.goon  ui_dashboard.goon
+  ui_gallery.goon  ui_dashboard.goon  goon_os.goon
 selfhost/
   goon.goon       interpreter written in GOON
+  compiler.goon   compiler written in GOON, targeting the native VM
   bootstrap.goon  stage0/stage1/stage2 comparison check
 lib/
   collections.goon  strings.goon  math.goon  maps.goon  sets.goon
@@ -936,9 +1233,10 @@ lib/
   format.goon  markdown.goon  heap.goon  linkedList.goon  tree.goon  _bits.goon
   cli.goon  colors.goon  url.goon  semver.goon  text.goon
   table.goon  ansi.goon  terminal.goon  validation.goon  svg.goon  ascii.goon
-  geometry.goon  image.goon  png.goon  jpeg.goon  html.goon  css.goon
+  geometry.goon  image.goon  png.goon  jpeg.goon  gif.goon  audio.goon  kernel.goon
+  hardware.goon  os.goon  vfs.goon  html.goon  css.goon
   web.goon  js.goon  android.goon  server.goon  router.goon
-  db.goon  email.goon  shell.goon  worker.goon
+  db.goon  email.goon  shell.goon  worker.goon  p2p.goon
   testing.goon  selftest.goon
 website/
   build.goon      generates the GOON website with the web library
