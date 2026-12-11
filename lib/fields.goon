@@ -1,0 +1,154 @@
+// Finite-difference operators and advection for 2D scalar grids.
+//
+// All functions take grids from the `grid` module. Vector fields are stored as
+// two grids (the x/horizontal component and the y/vertical component).
+//
+//   let d = fields.divergence(u, v);          // div(v)
+//   let w = fields.curl(u, v);                // curl(v) (z component)
+//   let g = fields.gradient(p);               // {x: dp/dx, y: dp/dy}
+//   let s = fields.advect(dye, u, v, 0.1);    // semi-Lagrangian transport
+//
+// Derivatives use central differences on the interior and leave the border
+// cells at zero. `boundary` fills the border with the usual wall conditions.
+
+let grid = import("grid");
+
+// Central-difference gradient; returns {x: grid, y: grid}.
+function gradient(g) {
+  let w = g.width;
+  let h = g.height;
+  let d = g.data;
+  let gx = grid.create(w, h, 0);
+  let gy = grid.create(w, h, 0);
+  let ax = gx.data;
+  let ay = gy.data;
+  for y in range(1, h - 1) {
+    for x in range(1, w - 1) {
+      let i = x + y * w;
+      ax[i] = 0.5 * (d[i + 1] - d[i - 1]);
+      ay[i] = 0.5 * (d[i + w] - d[i - w]);
+    }
+  }
+  return {x: gx, y: gy};
+}
+
+// Divergence of a 2D vector field (fx, fy).
+function divergence(fx, fy) {
+  let w = fx.width;
+  let h = fx.height;
+  let ax = fx.data;
+  let ay = fy.data;
+  let out = grid.create(w, h, 0);
+  let od = out.data;
+  for y in range(1, h - 1) {
+    for x in range(1, w - 1) {
+      let i = x + y * w;
+      od[i] = 0.5 * (ax[i + 1] - ax[i - 1] + ay[i + w] - ay[i - w]);
+    }
+  }
+  return out;
+}
+
+// Curl (z component) of a 2D vector field: dv/dx - du/dy.
+function curl(fx, fy) {
+  let w = fx.width;
+  let h = fx.height;
+  let ax = fx.data;
+  let ay = fy.data;
+  let out = grid.create(w, h, 0);
+  let od = out.data;
+  for y in range(1, h - 1) {
+    for x in range(1, w - 1) {
+      let i = x + y * w;
+      od[i] = 0.5 * (ay[i + 1] - ay[i - 1]) - 0.5 * (ax[i + w] - ax[i - w]);
+    }
+  }
+  return out;
+}
+
+// Discrete Laplacian at every interior cell.
+function laplacian(g) {
+  let w = g.width;
+  let h = g.height;
+  let d = g.data;
+  let out = grid.create(w, h, 0);
+  let od = out.data;
+  for y in range(1, h - 1) {
+    for x in range(1, w - 1) {
+      let i = x + y * w;
+      od[i] = d[i - 1] + d[i + 1] + d[i - w] + d[i + w] - 4 * d[i];
+    }
+  }
+  return out;
+}
+
+// Semi-Lagrangian advection: transport `source` along the velocity field
+// (u, v) for `dt` seconds using bilinear backtracing. Returns a new grid.
+function advect(source, u, v, dt) {
+  let w = source.width;
+  let h = source.height;
+  let s = source.data;
+  let au = u.data;
+  let av = v.data;
+  let out = grid.create(w, h, 0);
+  let od = out.data;
+  for y in range(1, h - 1) {
+    for x in range(1, w - 1) {
+      let i = x + y * w;
+      let px = x - dt * au[i];
+      let py = y - dt * av[i];
+      if (px < 0.5) { px = 0.5; }
+      if (py < 0.5) { py = 0.5; }
+      if (px > w - 1.5) { px = w - 1.5; }
+      if (py > h - 1.5) { py = h - 1.5; }
+      let x0 = int(px);
+      let y0 = int(py);
+      let fx = px - x0;
+      let fy = py - y0;
+      let i00 = x0 + y0 * w;
+      let i10 = i00 + 1;
+      let i01 = i00 + w;
+      let i11 = i01 + 1;
+      let top = s[i00] * (1 - fx) + s[i10] * fx;
+      let bottom = s[i01] * (1 - fx) + s[i11] * fx;
+      od[i] = top * (1 - fy) + bottom * fy;
+    }
+  }
+  boundary(out, 0);
+  return out;
+}
+
+// Fills the one-cell border. mode: 0 = scalar (copy), 1 = horizontal velocity
+// (mirror x, negate), 2 = vertical velocity (mirror y, negate).
+function boundary(g, mode) {
+  let d = g.data;
+  let w = g.width;
+  let h = g.height;
+  for i in range(1, w - 1) {
+    let top = d[i + w];
+    let bottom = d[i + (h - 2) * w];
+    if (mode == 2) {
+      d[i] = -top;
+      d[i + (h - 1) * w] = -bottom;
+    } else {
+      d[i] = top;
+      d[i + (h - 1) * w] = bottom;
+    }
+  }
+  for j in range(1, h - 1) {
+    let left = d[j * w + 1];
+    let right = d[j * w + w - 2];
+    if (mode == 1) {
+      d[j * w] = -left;
+      d[j * w + w - 1] = -right;
+    } else {
+      d[j * w] = left;
+      d[j * w + w - 1] = right;
+    }
+  }
+  d[0] = 0.5 * (d[1] + d[w]);
+  d[w - 1] = 0.5 * (d[w - 2] + d[2 * w - 1]);
+  d[(h - 1) * w] = 0.5 * (d[(h - 2) * w] + d[(h - 1) * w + 1]);
+  d[h * w - 1] = 0.5 * (d[h * w - 2] + d[(h - 1) * w - 2]);
+  return g;
+}

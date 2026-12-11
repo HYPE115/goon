@@ -1,0 +1,235 @@
+// Visualise grids: colormaps for scalar fields and RGB compositing for
+// multi-channel fields, drawn to an offscreen canvas, a window canvas or a BMP
+// file.
+//
+//   let g = grid.create(...);            // fill g somehow
+//   fieldview.renderBmp("out.bmp", g, 640, 640, {map: fieldview.viridis});
+//
+//   // three channels in [0, 1] (e.g. dye colours)
+//   fieldview.renderChannelsBmp("dye.bmp", [r, g, b], 640, 640, {gain: 1.2});
+//
+// Colormaps are lists of [r, g, b] stops interpolated linearly. Available:
+// viridis, inferno, magma, turbo, ice, lava and grayscale.
+
+let grid = import("grid");
+
+let viridis = [[68, 1, 84], [72, 40, 120], [62, 74, 137], [49, 104, 142],
+  [38, 130, 142], [31, 158, 137], [53, 183, 121], [109, 205, 89],
+  [180, 222, 44], [253, 231, 37]];
+let inferno = [[0, 0, 4], [22, 11, 57], [66, 10, 104], [106, 23, 110],
+  [147, 38, 103], [188, 55, 84], [221, 81, 58], [243, 120, 25],
+  [252, 165, 10], [246, 215, 70], [252, 255, 164]];
+let magma = [[0, 0, 4], [28, 16, 68], [79, 18, 123], [129, 37, 129],
+  [181, 54, 122], [229, 80, 100], [251, 135, 97], [254, 194, 135],
+  [252, 253, 191]];
+let turbo = [[48, 18, 59], [70, 107, 227], [36, 180, 224], [65, 224, 132],
+  [164, 252, 60], [222, 221, 42], [252, 150, 39], [235, 74, 20], [122, 4, 3]];
+let ice = [[4, 8, 24], [20, 60, 120], [40, 140, 200], [120, 210, 240],
+  [235, 250, 255]];
+let lava = [[8, 4, 4], [80, 10, 10], [180, 40, 10], [240, 120, 20],
+  [255, 230, 120]];
+let grayscale = [[0, 0, 0], [255, 255, 255]];
+
+function _option(options, name, fallback) {
+  if (options == nil) { return fallback; }
+  if (not has(options, name)) { return fallback; }
+  if (options[name] == nil) { return fallback; }
+  return options[name];
+}
+
+// Samples a colormap (list of stops) at t in [0, 1].
+function ramp(stops, t) {
+  if (t < 0) { t = 0; }
+  if (t > 1) { t = 1; }
+  let n = len(stops);
+  if (n == 0) { return [0, 0, 0]; }
+  if (n == 1) { return stops[0]; }
+  let pos = t * (n - 1);
+  let i = int(pos);
+  if (i >= n - 1) { return stops[n - 1]; }
+  let f = pos - i;
+  let a = stops[i];
+  let b = stops[i + 1];
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f,
+    a[2] + (b[2] - a[2]) * f];
+}
+
+function _bounds(g, options) {
+  let lo = _option(options, "min", nil);
+  let hi = _option(options, "max", nil);
+  if (lo == nil) { lo = grid.minimum(g); }
+  if (hi == nil) { hi = grid.maximum(g); }
+  if (hi <= lo) { hi = lo + 0.000001; }
+  return [lo, hi];
+}
+
+function _clearSoft(canvas, color) {
+  gfxClear(canvas, color);
+}
+
+function _clearUi(canvas, color) {
+  uiDrawClear(canvas, color);
+}
+
+// Draws a scalar grid into an offscreen canvas (from gfxCreate).
+// Options: min, max, map (colormap), background, flipY.
+function renderCanvas(canvas, g, options) {
+  let outW = gfxWidth(canvas);
+  let outH = gfxHeight(canvas);
+  let stops = _option(options, "map", viridis);
+  let background = _option(options, "background", [0, 0, 0]);
+  let flip = _option(options, "flipY", false);
+  let bounds = _bounds(g, options);
+  let lo = bounds[0];
+  let hi = bounds[1];
+  let span = hi - lo;
+  let cw = outW / g.width;
+  let ch = outH / g.height;
+  _clearSoft(canvas, background);
+  let y = 0;
+  while (y < g.height) {
+    let gy = y;
+    if (flip) { gy = g.height - 1 - y; }
+    let y0 = int(y * ch);
+    let y1 = int((y + 1) * ch);
+    if (y1 <= y0) { y1 = y0 + 1; }
+    let x = 0;
+    while (x < g.width) {
+      let t = (g.data[x + gy * g.width] - lo) / span;
+      let c = ramp(stops, t);
+      let x0 = int(x * cw);
+      let x1 = int((x + 1) * cw);
+      if (x1 <= x0) { x1 = x0 + 1; }
+      gfxFillRect(canvas, x0, y0, x1 - x0, y1 - y0,
+        [int(c[0]), int(c[1]), int(c[2])]);
+      x += 1;
+    }
+    y += 1;
+  }
+  return g;
+}
+
+// Draws a scalar grid into a window canvas (from uiCanvas).
+function renderUi(canvas, g, options) {
+  let size = uiContentSize(canvas);
+  let outW = size.width;
+  let outH = size.height;
+  if (outW <= 0 or outH <= 0) { outW = g.width; outH = g.height; }
+  let stops = _option(options, "map", viridis);
+  let background = _option(options, "background", [0, 0, 0]);
+  let flip = _option(options, "flipY", false);
+  let bounds = _bounds(g, options);
+  let lo = bounds[0];
+  let hi = bounds[1];
+  let span = hi - lo;
+  let cw = outW / g.width;
+  let ch = outH / g.height;
+  _clearUi(canvas, background);
+  let y = 0;
+  while (y < g.height) {
+    let gy = y;
+    if (flip) { gy = g.height - 1 - y; }
+    let y0 = int(y * ch);
+    let y1 = int((y + 1) * ch);
+    if (y1 <= y0) { y1 = y0 + 1; }
+    let x = 0;
+    while (x < g.width) {
+      let t = (g.data[x + gy * g.width] - lo) / span;
+      let c = ramp(stops, t);
+      let x0 = int(x * cw);
+      let x1 = int((x + 1) * cw);
+      if (x1 <= x0) { x1 = x0 + 1; }
+      uiFillRect(canvas, x0, y0, x1 - x0, y1 - y0,
+        [int(c[0]), int(c[1]), int(c[2])]);
+      x += 1;
+    }
+    y += 1;
+  }
+  return g;
+}
+
+// Renders a scalar grid to a .bmp (or .ppm) file.
+function renderBmp(path, g, width, height, options) {
+  let background = _option(options, "background", [0, 0, 0]);
+  let canvas = gfxCreate(width, height, background);
+  renderCanvas(canvas, g, options);
+  gfxSave(canvas, path);
+  return g;
+}
+
+function _renderChannels(backend, canvas, channels, options) {
+  let r = channels[0];
+  let gg = channels[1];
+  let bb = channels[2];
+  let gw = r.width;
+  let gh = r.height;
+  let gain = _option(options, "gain", 1.0);
+  let background = _option(options, "background", [0, 0, 0]);
+  let flip = _option(options, "flipY", false);
+  let outW = 0;
+  let outH = 0;
+  if (backend == "ui") {
+    let s = uiContentSize(canvas);
+    outW = s.width;
+    outH = s.height;
+    if (outW <= 0 or outH <= 0) { outW = gw; outH = gh; }
+    _clearUi(canvas, background);
+  } else {
+    outW = gfxWidth(canvas);
+    outH = gfxHeight(canvas);
+    _clearSoft(canvas, background);
+  }
+  let cw = outW / gw;
+  let ch = outH / gh;
+  let rd = r.data;
+  let gd = gg.data;
+  let bd = bb.data;
+  let y = 0;
+  while (y < gh) {
+    let gy = y;
+    if (flip) { gy = gh - 1 - y; }
+    let y0 = int(y * ch);
+    let y1 = int((y + 1) * ch);
+    if (y1 <= y0) { y1 = y0 + 1; }
+    let x = 0;
+    while (x < gw) {
+      let idx = x + gy * gw;
+      let cr = int(clamp(rd[idx] * 255 * gain, 0, 255));
+      let cg = int(clamp(gd[idx] * 255 * gain, 0, 255));
+      let cb = int(clamp(bd[idx] * 255 * gain, 0, 255));
+      let color = background;
+      if (cr + cg + cb > 3) { color = [cr, cg, cb]; }
+      let x0 = int(x * cw);
+      let x1 = int((x + 1) * cw);
+      if (x1 <= x0) { x1 = x0 + 1; }
+      if (backend == "ui") {
+        uiFillRect(canvas, x0, y0, x1 - x0, y1 - y0, color);
+      } else {
+        gfxFillRect(canvas, x0, y0, x1 - x0, y1 - y0, color);
+      }
+      x += 1;
+    }
+    y += 1;
+  }
+  return channels;
+}
+
+// Draws three channel grids ([r, g, b], values ~0..1) to an offscreen canvas.
+// Options: gain, background, flipY.
+function renderChannelsCanvas(canvas, channels, options) {
+  return _renderChannels("gfx", canvas, channels, options);
+}
+
+// Draws three channel grids to a window canvas.
+function renderChannelsUi(canvas, channels, options) {
+  return _renderChannels("ui", canvas, channels, options);
+}
+
+// Renders three channel grids to a .bmp (or .ppm) file.
+function renderChannelsBmp(path, channels, width, height, options) {
+  let background = _option(options, "background", [0, 0, 0]);
+  let canvas = gfxCreate(width, height, background);
+  renderChannelsCanvas(canvas, channels, options);
+  gfxSave(canvas, path);
+  return channels;
+}

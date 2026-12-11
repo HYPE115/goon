@@ -50,10 +50,33 @@ let css = import("css");
 let html = import("html");
 let js = import("js");
 let terminal = import("terminal");
+let p2p = import("p2p");
+let gif = import("gif");
+let kernel = import("kernel");
+let hw = import("hardware");
+let vfs = import("vfs");
+let os = import("os");
+let d3 = import("3d");
+let fl = import("fluid");
+let gr = import("grid");
+let fld = import("fields");
+let slv = import("solver");
+let fv = import("fieldview");
 let t = import("testing");
 
 function _close(a, b) {
   return abs(a - b) < 0.01;
+}
+
+function _interiorPeak(g, margin) {
+  let best = 0;
+  for y in range(margin, g.height - margin) {
+    for x in range(margin, g.width - margin) {
+      let v = abs(g.data[x + y * g.width]);
+      if (v > best) { best = v; }
+    }
+  }
+  return best;
 }
 
 t.test("ml: vectors and matrices", function() {
@@ -894,9 +917,71 @@ t.test("db: JSON persistence", function() {
   t.assertEquals(db.save(file), path);
   let reopened = db.open(path);
   t.assertEquals(db.query(reopened, "SELECT id, body FROM notes ORDER BY id"), [{id: 1, body: "hello"}, {id: 2, body: "world"}]);
+  t.assertFalse(fs.exists(path + ".tmp"));
   db.exec(reopened, "DROP TABLE notes");
   t.assertEquals(db.tables(reopened), []);
   fs.remove(path);
+});
+
+t.test("db: expressions, functions and arithmetic", function() {
+  let database = db.memory();
+  db.exec(database, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, price REAL, qty INTEGER)");
+  db.exec(database, "INSERT INTO items (name, price, qty) VALUES ('widget', 2.5, 4), ('gadget', 10, 1), ('doodad', 0.25, 8)");
+  t.assertEquals(db.query(database, "SELECT name, price * qty AS total FROM items ORDER BY id"),
+    [{name: "widget", total: 10}, {name: "gadget", total: 10}, {name: "doodad", total: 2}]);
+  t.assertEquals(db.query(database, "SELECT UPPER(name) AS loud FROM items WHERE id = 1"), [{loud: "WIDGET"}]);
+  t.assertEquals(db.query(database, "SELECT SUBSTR(name, 1, 3) AS short, LENGTH(name) AS size FROM items WHERE id = 2"),
+    [{short: "gad", size: 6}]);
+  t.assertEquals(db.query(database, "SELECT COALESCE(NULL, name) AS picked FROM items WHERE id = 3"), [{picked: "doodad"}]);
+  t.assertEquals(db.query(database, "SELECT IFNULL(NULL, 7) AS fallback, NULLIF(2, 2) AS same, TYPEOF(price) AS kind FROM items WHERE id = 1"),
+    [{fallback: 7, same: nil, kind: "number"}]);
+  t.assertEquals(db.query(database, "SELECT ROUND(price * 3, 1) AS rounded FROM items WHERE id = 1"), [{rounded: 7.5}]);
+  t.assertEquals(db.query(database, "SELECT name FROM items WHERE qty * 2 > 5 ORDER BY id"), [{name: "widget"}, {name: "doodad"}]);
+  t.assertEquals(db.exec(database, "UPDATE items SET qty = qty + 10 WHERE id = 1").changes, 1);
+  t.assertEquals(db.query(database, "SELECT qty FROM items WHERE id = 1"), [{qty: 14}]);
+  let bad = try(function() {
+    return db.query(database, "SELECT 1 / 0");
+  });
+  t.assertFalse(bad.ok);
+});
+
+t.test("db: GROUP BY and HAVING", function() {
+  let database = db.memory();
+  db.exec(database, "CREATE TABLE sales (id INTEGER PRIMARY KEY, region TEXT, amount INTEGER)");
+  db.exec(database, "INSERT INTO sales (region, amount) VALUES ('west', 10), ('east', 20), ('west', 5), ('east', 15), ('north', 7)");
+  t.assertEquals(db.query(database, "SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM sales GROUP BY region ORDER BY region"), [
+    {region: "east", n: 2, total: 35},
+    {region: "north", n: 1, total: 7},
+    {region: "west", n: 2, total: 15}
+  ]);
+  t.assertEquals(db.query(database, "SELECT region FROM sales GROUP BY region HAVING SUM(amount) > 10 ORDER BY region"), [{region: "east"}, {region: "west"}]);
+  t.assertEquals(db.query(database, "SELECT SUM(amount) / COUNT(*) AS average FROM sales"), [{average: 57 / 5}]);
+  t.assertEquals(db.query(database, "SELECT COUNT(DISTINCT region) AS regions FROM sales"), [{regions: 3}]);
+  t.assertEquals(db.query(database, "SELECT region, MAX(amount) AS best FROM sales GROUP BY region HAVING MAX(amount) >= 10 ORDER BY best DESC"), [{region: "east", best: 20}, {region: "west", best: 10}]);
+});
+
+t.test("db: transactions", function() {
+  let database = db.memory();
+  db.exec(database, "CREATE TABLE log (id INTEGER PRIMARY KEY, line TEXT)");
+  db.exec(database, "BEGIN");
+  db.exec(database, "INSERT INTO log (line) VALUES ('one'), ('two')");
+  t.assertEquals(db.query(database, "SELECT COUNT(*) AS n FROM log")[0].n, 2);
+  db.exec(database, "ROLLBACK");
+  t.assertEquals(db.query(database, "SELECT COUNT(*) AS n FROM log")[0].n, 0);
+  db.exec(database, "BEGIN TRANSACTION");
+  db.exec(database, "INSERT INTO log (line) VALUES ('kept')");
+  db.exec(database, "COMMIT");
+  t.assertEquals(db.query(database, "SELECT line FROM log"), [{line: "kept"}]);
+  let nested = try(function() {
+    db.exec(database, "BEGIN");
+    db.exec(database, "BEGIN");
+  });
+  t.assertFalse(nested.ok);
+  db.exec(database, "ROLLBACK");
+  let orphan = try(function() {
+    db.exec(database, "ROLLBACK");
+  });
+  t.assertFalse(orphan.ok);
 });
 
 t.test("worker: pool and handles", function() {
@@ -999,6 +1084,19 @@ t.test("png: encode and decode", function() {
   t.assertEquals(png.decode(png.encode(transparent)).pixels[0], [1, 2, 3, 4]);
 });
 
+t.test("image: native decoder", function() {
+  let picture = image.create(2, 1, [5, 6, 7]);
+  let native = imageDecode(png.encode(picture));
+  // nil on platforms without a native codec; the pure decoders cover those.
+  if (native != nil) {
+    t.assertEquals(native.width, 2);
+    t.assertEquals(native.height, 1);
+    t.assertEquals(native.frames, 1);
+    t.assertEquals(native.pixels[0], [5, 6, 7, 255]);
+  }
+  t.assertEquals(imageDecode([1, 2, 3]), nil);
+});
+
 t.test("pdf: build a document", function() {
   let doc = pdf.create();
   doc.addPage(300, 200);
@@ -1088,6 +1186,81 @@ t.test("audio: WAV encode and decode", function() {
   let stereo = audio.create(44100, 2, [0.5, -0.5, 0, 0.25]);
   t.assertEquals(audio.frames(stereo), 2);
   t.assertEquals(audio.decodeWav(audio.encodeWav(stereo)).samples[0], 0.5);
+});
+
+t.test("audio: bit depths, float WAV and clip tools", function() {
+  let clip = audio.create(8000, 1, [0.5, -0.5, 0, 0.25]);
+
+  for bits in [8, 24, 32] {
+    let decoded = audio.decodeWav(audio.encodeWavWith(clip, {bits: bits}));
+    t.assertEquals(decoded.bitsPerSample, bits);
+    t.assertEquals(decoded.format, "pcm");
+    t.assertEquals(decoded.channels, 1);
+    t.assertEquals(len(decoded.samples), 4);
+    t.assertTrue(abs(decoded.samples[0] - 0.5) < 0.01);
+    t.assertTrue(abs(decoded.samples[1] + 0.5) < 0.01);
+  }
+  let bad = try(function() {
+    return audio.encodeWavWith(clip, {bits: 12});
+  });
+  t.assertFalse(bad.ok);
+
+  // A hand-built 32-bit IEEE float WAV holding a single 0.5 sample.
+  let ascii = function(text) {
+    let out = [];
+    for i in range(0, len(text)) {
+      push(out, ord(text[i]));
+    }
+    return out;
+  };
+  let le16 = function(value) {
+    return [value % 256, floor(value / 256) % 256];
+  };
+  let le32 = function(value) {
+    return [value % 256, floor(value / 256) % 256, floor(value / 65536) % 256, floor(value / 16777216) % 256];
+  };
+  let floatData = [0, 0, 0, 63]; // 0x3F000000 = 0.5
+  let wav = [];
+  for byte in ascii("RIFF") { push(wav, byte); }
+  for byte in le32(36 + len(floatData)) { push(wav, byte); }
+  for byte in ascii("WAVEfmt ") { push(wav, byte); }
+  for byte in le32(16) { push(wav, byte); }
+  for byte in le16(3) { push(wav, byte); }   // IEEE float
+  for byte in le16(1) { push(wav, byte); }   // mono
+  for byte in le32(8000) { push(wav, byte); }
+  for byte in le32(32000) { push(wav, byte); }
+  for byte in le16(4) { push(wav, byte); }
+  for byte in le16(32) { push(wav, byte); }
+  for byte in ascii("data") { push(wav, byte); }
+  for byte in le32(len(floatData)) { push(wav, byte); }
+  for byte in floatData { push(wav, byte); }
+  let loaded = audio.decodeWav(wav);
+  t.assertEquals(loaded.format, "float");
+  t.assertEquals(loaded.bitsPerSample, 32);
+  t.assertEquals(loaded.samples[0], 0.5);
+
+  let left = audio.create(8000, 1, [1, -1, 0.5, -0.5]);
+  let right = audio.create(8000, 1, [0, 0.5, -0.5, 1]);
+  t.assertEquals(audio.peak(left), 1);
+  t.assertEquals(audio.rms(audio.create(8000, 1, [1, -1])), 1);
+  t.assertEquals(audio.gain(left, 0.5).samples, [0.5, -0.5, 0.25, -0.25]);
+  t.assertEquals(audio.normalize(audio.gain(left, 0.5)).samples[0], 1);
+  t.assertEquals(audio.trim(left, 1, 3).samples, [-1, 0.5]);
+  t.assertEquals(audio.trim(left, 1, nil).samples, [-1, 0.5, -0.5]);
+  t.assertEquals(audio.concat([left, right]).samples[4], 0);
+  t.assertEquals(audio.mix([left, right]).samples, [1, -0.5, 0, 0.5]);
+  t.assertEquals(audio.reverse(left).samples, [-0.5, 0.5, -1, 1]);
+  let joined = audio.merge([left, right]);
+  t.assertEquals(joined.channels, 2);
+  t.assertEquals(joined.samples[1], 0);
+  let tracks = audio.split(joined);
+  t.assertEquals(len(tracks), 2);
+  t.assertEquals(tracks[1].samples, right.samples);
+  let half = audio.resample(left, 4000);
+  t.assertEquals(half.sampleRate, 4000);
+  t.assertEquals(audio.frames(half), 2);
+  t.assertEquals(half.samples, [1, 0.5]);
+  t.assertEquals(audio.fade(audio.create(8000, 1, [1, 1, 1, 1]), 2, 2).samples, [0, 0.5, 0.5, 0]);
 });
 
 t.test("random: floats, strings and weighted sampling", function() {
@@ -1318,7 +1491,34 @@ t.test("game: tilemaps, animation and particles", function() {
 t.test("desktop: helpers load", function() {
   t.assertEquals(type(desktop.app), "function");
   t.assertEquals(type(desktop.primaryButton), "function");
+  t.assertEquals(type(desktop.webview), "function");
+  t.assertEquals(type(desktop.webviewEval), "function");
+  t.assertEquals(type(desktop.webviewState), "function");
+  t.assertEquals(type(desktop.microphone), "function");
+  t.assertEquals(type(desktop.recordStart), "function");
+  t.assertEquals(type(desktop.recordStop), "function");
+  t.assertEquals(type(desktop.recordState), "function");
+  t.assertEquals(type(desktop.browser), "function");
+  t.assertEquals(type(desktop.webRun), "function");
+  t.assertEquals(type(desktop.webSend), "function");
+  t.assertEquals(type(desktop.webPoll), "function");
+  t.assertEquals(type(desktop.bridgeHtml), "function");
+  t.assertEquals(type(desktop.microphone()), "list");
+  let bad = try(function() { return desktop.recordStart({sampleRate: 1}); });
+  t.assertFalse(bad.ok);
   t.assertEquals(desktop.centered(1000, 800, 400, 200), [300, 300]);
+});
+
+t.test("desktop: web bridge", function() {
+  let script = desktop.bridgeScript();
+  t.assertTrue(contains(script, "window.goon"));
+  t.assertTrue(contains(script, "__goon_outbox"));
+  let page = desktop.bridgeHtml("<html><head><title>App</title></head><body></body></html>");
+  t.assertTrue(contains(page, "window.goon"));
+  t.assertTrue(indexOf(page, "<script>") < indexOf(page, "<title>"));
+  let bare = desktop.bridgeHtml("<h1>No head</h1>");
+  t.assertTrue(startsWith(bare, "<script>"));
+  t.assertTrue(endsWith(bare, "<h1>No head</h1>"));
 });
 
 t.test("pm: package manager basics", function() {
@@ -1344,6 +1544,628 @@ t.test("pm: package manager basics", function() {
     return pm.pathFor("goon-pm-does-not-exist");
   });
   t.assertFalse(notInstalled.ok);
+});
+
+t.test("p2p: ids and peers", function() {
+  let first = p2p.newId();
+  let second = p2p.newId();
+  t.assertEquals(len(first), 12);
+  t.assertNotEquals(first, second);
+  t.assertEquals(len(p2p.shortId(first)), 6);
+  t.assertEquals(p2p.shortId(nil), "?");
+
+  let node = p2p.create("node-a", nil);
+  t.assertEquals(p2p.nodeId(node), "node-a");
+  let entry = p2p.addPeer(node, p2p.peer("peer-1", "10.0.0.1:7000", {tag: "relay"}));
+  t.assertEquals(p2p.peerCount(node), 1);
+  t.assertEquals(p2p.peerById(node, "peer-1").address, "10.0.0.1:7000");
+  t.assertEquals(p2p.peerById(node, "peer-1").metadata.tag, "relay");
+  t.assertEquals(len(p2p.peerList(node)), 1);
+  p2p.touch(entry, 100);
+  t.assertTrue(p2p.isAlive(entry, 150, 100));
+  t.assertFalse(p2p.isAlive(entry, 250, 100));
+  p2p.fail(entry);
+  t.assertEquals(entry.failures, 1);
+  t.assertTrue(p2p.removePeer(node, "peer-1"));
+  t.assertFalse(p2p.removePeer(node, "peer-1"));
+  t.assertEquals(p2p.peerCount(node), 0);
+});
+
+t.test("p2p: messages round-trip", function() {
+  let node = p2p.create("node-a", nil);
+  let envelope = p2p.message(node, "chat", {text: "hi"}, "node-b");
+  t.assertEquals(envelope.from, "node-a");
+  t.assertEquals(envelope.to, "node-b");
+  t.assertEquals(envelope.type, "chat");
+  t.assertEquals(envelope.hops, 0);
+  let decoded = p2p.decode(p2p.encode(envelope));
+  t.assertEquals(decoded.id, envelope.id);
+  t.assertEquals(decoded.payload.text, "hi");
+  t.assertEquals(p2p.decode("not json"), nil);
+  t.assertEquals(p2p.decode(nil), nil);
+});
+
+t.test("p2p: routing and duplicate suppression", function() {
+  let node = p2p.create("node-a", nil);
+  let received = [];
+  p2p.on(node, "chat", function(incoming) {
+    push(received, incoming.payload);
+  });
+  let envelope = p2p.message(node, "chat", "hello", nil);
+  t.assertNotEquals(p2p.route(node, envelope), nil);
+  t.assertEquals(len(received), 1);
+  t.assertEquals(received[0], "hello");
+  t.assertEquals(p2p.route(node, envelope), nil);
+  t.assertEquals(p2p.route(node, nil), nil);
+  t.assertEquals(p2p.route(node, {type: "no-id"}), nil);
+  let summary = p2p.stats(node);
+  t.assertEquals(summary.received, 1);
+  t.assertEquals(summary.dropped, 3);
+  p2p.off(node, "chat");
+  t.assertEquals(len(received), 1);
+});
+
+t.test("p2p: seen ids are bounded", function() {
+  let node = p2p.create("bounded", {seenLimit: 2});
+  for i in range(0, 3) {
+    p2p.route(node, {id: "m" + str(i), type: "ping", from: "x", payload: nil});
+  }
+  t.assertEquals(p2p.stats(node).seen, 2);
+  // The oldest id was forgotten, so it is accepted again.
+  t.assertNotEquals(p2p.route(node, {id: "m0", type: "ping", from: "x", payload: nil}), nil);
+  t.assertEquals(p2p.stats(node).seen, 2);
+});
+
+t.test("p2p: gossip fans out and respects ttl", function() {
+  let node = p2p.create("node-a", {ttl: 2});
+  for i in range(0, 5) {
+    p2p.addPeer(node, p2p.peer("peer-" + str(i), "addr-" + str(i), nil));
+  }
+  let envelope = p2p.message(node, "chat", "spread", nil);
+  let deliveries = p2p.gossip(node, envelope, 3);
+  t.assertEquals(len(deliveries), 3);
+  t.assertEquals(envelope.hops, 1);
+  for delivery in deliveries {
+    t.assertEquals(delivery.message.id, envelope.id);
+  }
+  t.assertEquals(len(p2p.broadcast(node, envelope)), 5);
+  t.assertEquals(envelope.hops, 2);
+  t.assertEquals(len(p2p.gossip(node, envelope, 3)), 0);
+  t.assertEquals(p2p.stats(node).sent, 8);
+  let empty = p2p.create("alone", nil);
+  t.assertEquals(len(p2p.gossip(empty, p2p.message(empty, "chat", "x", nil), 2)), 0);
+});
+
+t.test("p2p: handshake shares peers", function() {
+  let left = p2p.create("left", nil);
+  let right = p2p.create("right", nil);
+  p2p.addPeer(left, p2p.peer("left-friend", "10.0.0.2:1", nil));
+  let greeting = p2p.hello(left, "10.0.0.1:1");
+  t.assertEquals(greeting.type, "hello");
+  t.assertEquals(greeting.payload.protocol, "goon-p2p/1");
+  let added = p2p.acceptHello(right, greeting);
+  t.assertEquals(len(added), 2);
+  t.assertEquals(p2p.peerById(right, "left").address, "10.0.0.1:1");
+  t.assertEquals(p2p.peerById(right, "left-friend").address, "10.0.0.2:1");
+  t.assertEquals(len(p2p.acceptHello(right, greeting)), 0);
+  let impostor = p2p.message(left, "hello", {protocol: "other/9", peers: []}, nil);
+  t.assertEquals(len(p2p.acceptHello(right, impostor)), 0);
+});
+
+t.test("p2p: closest and prune", function() {
+  let node = p2p.create("abcdef00", nil);
+  p2p.addPeer(node, p2p.peer("abcdef01", "near", nil));
+  p2p.addPeer(node, p2p.peer("abc00002", "far", nil));
+  p2p.addPeer(node, p2p.peer("ffff0003", "farthest", nil));
+  let near = p2p.closest(node, "abcdef99", 2);
+  t.assertEquals(len(near), 2);
+  t.assertEquals(near[0].id, "abcdef01");
+  t.assertEquals(near[1].id, "abc00002");
+
+  p2p.touch(p2p.peerById(node, "abcdef01"), 1000);
+  p2p.touch(p2p.peerById(node, "abc00002"), 100);
+  let failing = p2p.peerById(node, "ffff0003");
+  p2p.touch(failing, 1000);
+  p2p.fail(failing);
+  p2p.fail(failing);
+  let removed = p2p.prune(node, 1000, 500, 1);
+  t.assertEquals(len(removed), 2);
+  t.assertEquals(p2p.peerCount(node), 1);
+  t.assertEquals(p2p.peerList(node)[0].id, "abcdef01");
+});
+
+t.test("gif: decodes a known image", function() {
+  // 2x2 GIF89a, two-color global palette (red, green), LZW data 44 5C.
+  let fixture = [
+    71, 73, 70, 56, 57, 97, 2, 0, 2, 0, 128, 0, 0, 255, 0, 0, 0, 255, 0,
+    44, 0, 0, 0, 0, 2, 0, 2, 0, 0, 2, 3, 68, 92, 0, 59
+  ];
+  let animation = gif.decode(fixture);
+  t.assertEquals(animation.width, 2);
+  t.assertEquals(animation.height, 2);
+  t.assertEquals(len(animation.frames), 1);
+  let pixels = animation.frames[0].image.pixels;
+  t.assertEquals(pixels[0], [255, 0, 0, 255]);
+  t.assertEquals(pixels[1], [0, 255, 0, 255]);
+  t.assertEquals(pixels[2], [255, 0, 0, 255]);
+  t.assertEquals(pixels[3], [0, 255, 0, 255]);
+});
+
+t.test("gif: encode round-trips frames, delays and loop", function() {
+  let frame = {
+    width: 2,
+    height: 2,
+    pixels: [[255, 0, 0], [0, 0, 255], [255, 0, 0], [0, 0, 255]]
+  };
+  let animation = {
+    width: 2,
+    height: 2,
+    loop: 0,
+    frames: [{image: frame, delay: 7}, {image: frame, delay: 13}]
+  };
+  let encoded = gif.encode(animation);
+  t.assertEquals(slice(encoded, 0, 6), [71, 73, 70, 56, 57, 97]);
+  t.assertEquals(encoded[len(encoded) - 1], 59);
+  let back = gif.decode(encoded);
+  t.assertEquals(back.width, 2);
+  t.assertEquals(back.height, 2);
+  t.assertEquals(back.loop, 0);
+  t.assertEquals(len(back.frames), 2);
+  t.assertEquals(back.frames[0].delay, 7);
+  t.assertEquals(back.frames[1].delay, 13);
+  t.assertEquals(back.frames[1].image.pixels[1], [0, 0, 255, 255]);
+});
+
+t.test("gif: keeps transparency", function() {
+  let frame = {
+    width: 2,
+    height: 1,
+    pixels: [[1, 2, 3, 0], [4, 5, 6, 255]]
+  };
+  let back = gif.decode(gif.encode({
+    width: 2,
+    height: 1,
+    loop: nil,
+    frames: [{image: frame, delay: 3}]
+  }));
+  t.assertEquals(back.frames[0].image.pixels[0][3], 0);
+  t.assertEquals(back.frames[0].image.pixels[1], [4, 5, 6, 255]);
+});
+
+t.test("kernel: bitmaps and the frame allocator", function() {
+  let map = kernel.bitmap(10);
+  t.assertEquals(kernel.countSet(map), 0);
+  t.assertTrue(kernel.setBit(map, 3));
+  t.assertFalse(kernel.setBit(map, 3));
+  t.assertTrue(kernel.testBit(map, 3));
+  t.assertFalse(kernel.testBit(map, 4));
+  t.assertEquals(kernel.countSet(map), 1);
+  t.assertEquals(kernel.findZero(map, 0), 0);
+  t.assertEquals(kernel.findZero(map, 3), 4);
+  t.assertTrue(kernel.clearBit(map, 3));
+  t.assertEquals(kernel.countSet(map), 0);
+
+  let allocator = kernel.frames(8);
+  t.assertEquals(kernel.freeFrames(allocator), 8);
+  t.assertEquals(kernel.allocateFrame(allocator), 0);
+  t.assertEquals(kernel.allocateFrame(allocator), 1);
+  t.assertEquals(kernel.usedFrames(allocator), 2);
+  t.assertTrue(kernel.freeFrame(allocator, 0));
+  t.assertFalse(kernel.freeFrame(allocator, 0));
+  // Freeing lowers the hint, so the freed frame is reused first.
+  t.assertEquals(kernel.allocateFrame(allocator), 0);
+  for i in range(0, 6) {
+    kernel.allocateFrame(allocator);
+  }
+  t.assertEquals(kernel.allocateFrame(allocator), nil);
+});
+
+t.test("kernel: paging math and entries", function() {
+  let index = kernel.pageIndices(4194304 + 291);
+  t.assertEquals(index.pml4, 0);
+  t.assertEquals(index.pd, 2);
+  t.assertEquals(index.pt, 0);
+  t.assertEquals(index.offset, 291);
+
+  let entry = kernel.pageEntry(8192, {present: true, writable: true});
+  t.assertEquals(len(entry), 8);
+  t.assertEquals(kernel.entryAddress(entry), 8192);
+  t.assertEquals(kernel.entryFlags(entry).present, true);
+  t.assertEquals(kernel.entryFlags(entry).writable, true);
+  t.assertEquals(kernel.entryFlags(entry).user, false);
+  let executable = kernel.pageEntry(16777216, {present: true, noExecute: true});
+  t.assertEquals(kernel.entryFlags(executable).noExecute, true);
+  t.assertEquals(kernel.entryAddress(executable), 16777216);
+
+  t.assertEquals(kernel.alignDown(4100, 4096), 4096);
+  t.assertEquals(kernel.alignUp(4100, 4096), 8192);
+  t.assertEquals(kernel.ceilDiv(17, 8), 3);
+  t.assertEquals(kernel.hex(255, 2), "ff");
+  t.assertEquals(kernel.hex(4096, 8), "00001000");
+  t.assertEquals(kernel.hex(0, 4), "0000");
+});
+
+t.test("kernel: address space model", function() {
+  let space = kernel.addressSpace();
+  t.assertEquals(kernel.translate(space, 4096), nil);
+  kernel.mapPage(space, 4096, 12288, {present: true, writable: true});
+  t.assertEquals(kernel.translate(space, 4096), 12288);
+  t.assertEquals(kernel.translate(space, 4108), 12300);
+  t.assertEquals(kernel.translate(space, 8192), nil);
+  t.assertEquals(space.mappings, 1);
+  t.assertTrue(kernel.unmapPage(space, 4096));
+  t.assertFalse(kernel.unmapPage(space, 4096));
+  t.assertEquals(kernel.translate(space, 4096), nil);
+  t.assertEquals(space.mappings, 0);
+});
+
+t.test("kernel: descriptors and ring buffer", function() {
+  let segment = kernel.segmentDescriptor(0, 1048575, 154, 10);
+  t.assertEquals(len(segment), 8);
+  t.assertEquals(kernel.descriptorBase(segment), 0);
+  t.assertEquals(kernel.descriptorLimit(segment), 1048575);
+  let code = kernel.segmentDescriptor(4096, 65536, 154, 2);
+  t.assertEquals(kernel.descriptorBase(code), 4096);
+  t.assertEquals(kernel.descriptorLimit(code), 65536);
+
+  let gate = kernel.interruptGate(4660, 8, 142);
+  t.assertEquals(len(gate), 16);
+  t.assertEquals(kernel.gateHandler(gate), 4660);
+  t.assertEquals(kernel.gateHandler(kernel.interruptGate(4294971392, 8, 142)), 4294971392);
+
+  let buffer = kernel.ring(3);
+  t.assertTrue(kernel.ringEmpty(buffer));
+  t.assertTrue(kernel.ringPush(buffer, "a"));
+  t.assertTrue(kernel.ringPush(buffer, "b"));
+  t.assertEquals(kernel.ringPeek(buffer), "a");
+  t.assertEquals(kernel.ringSize(buffer), 2);
+  t.assertEquals(kernel.ringPop(buffer), "a");
+  t.assertEquals(kernel.ringPop(buffer), "b");
+  t.assertEquals(kernel.ringPop(buffer), nil);
+  t.assertTrue(kernel.ringPush(buffer, 1));
+  t.assertTrue(kernel.ringPush(buffer, 2));
+  t.assertTrue(kernel.ringPush(buffer, 3));
+  t.assertFalse(kernel.ringPush(buffer, 4));
+  t.assertTrue(kernel.ringFull(buffer));
+  t.assertEquals(kernel.ringPop(buffer), 1);
+  t.assertTrue(kernel.ringPush(buffer, 4));
+  t.assertEquals(kernel.ringSize(buffer), 3);
+});
+
+t.test("kernel: ELF64 parsing", function() {
+  // A tiny ELF64 header with one PT_LOAD program header.
+  let header = [];
+  for i in range(0, 64 + 56) {
+    push(header, 0);
+  }
+  header[0] = 127;
+  header[1] = 69;
+  header[2] = 76;
+  header[3] = 70;
+  header[4] = 2; // 64-bit
+  header[5] = 1; // little endian
+  header[6] = 1;
+  header[16] = 2; // ET_EXEC
+  header[18] = 62; // x86-64
+  header[25] = 16; // entry 0x1000 = 4096
+  header[32] = 64; // program header offset
+  header[54] = 56; // program header size
+  header[56] = 1; // program header count
+  header[64] = 1; // PT_LOAD
+  header[68] = 5; // read + execute
+  header[81] = 16; // virtual address 4096
+  header[97] = 2; // file size 512
+  header[105] = 4; // memory size 1024
+  let elf = kernel.parseElf64(header);
+  t.assertEquals(elf.entry, 4096);
+  t.assertEquals(elf.machine, 62);
+  t.assertEquals(len(elf.segments), 1);
+  t.assertEquals(elf.segments[0].virtualAddress, 4096);
+  t.assertEquals(elf.segments[0].fileSize, 512);
+  t.assertEquals(elf.segments[0].memorySize, 1024);
+  t.assertEquals(len(kernel.loadableSegments(elf)), 1);
+  let bad = try(function() {
+    return kernel.parseElf64([1, 2, 3]);
+  });
+  t.assertFalse(bad.ok);
+});
+
+t.test("hardware: inventory and summaries", function() {
+  let info = hw.info();
+  t.assertEquals(type(info.cpu.name), "string");
+  t.assertTrue(len(info.cpu.name) > 0);
+  t.assertTrue(info.cpu.logical >= 1);
+  t.assertTrue(info.cpu.cores >= 1);
+  t.assertTrue(info.cpu.cores <= info.cpu.logical);
+  t.assertEquals(info.cpu.pageSize, 4096);
+  t.assertTrue(info.memory.total > 0);
+  t.assertTrue(info.memory.available >= 0);
+  t.assertTrue(info.memory.load >= 0 and info.memory.load <= 100);
+  t.assertEquals(type(info.gpu), "list");
+  t.assertEquals(type(info.displays), "list");
+  t.assertEquals(type(info.input.mouse), "boolean");
+  t.assertEquals(type(info.input.buttons), "number");
+  t.assertTrue(info.input.monitors >= 1);
+  t.assertTrue(hw.primaryDisplay(info) != nil);
+  t.assertTrue(hw.primaryDisplay(info).width > 0);
+  t.assertEquals(hw.formatBytes(512), "512 B");
+  t.assertEquals(hw.formatBytes(1024), "1 KiB");
+  t.assertEquals(hw.formatBytes(1536), "1.5 KiB");
+  t.assertEquals(hw.formatBytes(1073741824), "1 GiB");
+  t.assertEquals(hw.isPortable(info), info.battery != nil);
+  t.assertEquals(type(info.audio), "map");
+  t.assertEquals(type(info.audio.output), "list");
+  t.assertEquals(type(info.audio.input), "list");
+  t.assertEquals(type(hw.speakers(info)), "list");
+  t.assertEquals(type(hw.microphones(info)), "list");
+  t.assertEquals(type(hw.hasMicrophone(info)), "boolean");
+  t.assertEquals(type(hw.hasHeadset(info)), "boolean");
+  for device in info.audio.input {
+    t.assertEquals(device.direction, "input");
+    t.assertEquals(device.role, "encoder");
+    t.assertEquals(type(device.formats), "list");
+  }
+  for device in info.audio.output {
+    t.assertEquals(device.direction, "output");
+    t.assertEquals(device.role, "decoder");
+  }
+  let report = hw.summary();
+  t.assertTrue(contains(report, "CPU:"));
+  t.assertTrue(contains(report, "Memory:"));
+  t.assertTrue(contains(report, "Screen:"));
+  t.assertTrue(contains(report, "Audio:"));
+});
+
+t.test("vfs: paths, files and directories", function() {
+  let disk = vfs.create();
+  t.assertEquals(vfs.normalize(disk, "/a/./b/../c"), "/a/c");
+  t.assertEquals(vfs.normalize(disk, "x/y"), "/x/y");
+  vfs.mkdir(disk, "/home/user");
+  t.assertTrue(vfs.exists(disk, "/home/user"));
+  t.assertTrue(vfs.isDirectory(disk, "/home"));
+  vfs.write(disk, "/home/user/notes.txt", "hello");
+  t.assertEquals(vfs.read(disk, "/home/user/notes.txt"), "hello");
+  t.assertEquals(vfs.list(disk, "/home/user"), ["notes.txt"]);
+  vfs.append(disk, "/home/user/notes.txt", " world");
+  t.assertEquals(vfs.read(disk, "/home/user/notes.txt"), "hello world");
+  t.assertEquals(vfs.stat(disk, "/home/user/notes.txt").size, 11);
+  vfs.chdir(disk, "/home/user");
+  t.assertEquals(disk.cwd, "/home/user");
+  t.assertEquals(vfs.read(disk, "notes.txt"), "hello world");
+  t.assertEquals(vfs.list(disk, "."), ["notes.txt"]);
+  t.assertTrue(vfs.remove(disk, "notes.txt"));
+  t.assertFalse(vfs.remove(disk, "notes.txt"));
+  vfs.write(disk, "/tmp/a.txt", "a");
+  t.assertEquals(vfs.rename(disk, "/tmp/a.txt", "/tmp/b.txt"), "/tmp/b.txt");
+  t.assertFalse(vfs.exists(disk, "/tmp/a.txt"));
+  t.assertEquals(vfs.listDetailed(disk, "/tmp")[0].name, "b.txt");
+  let totals = vfs.usage(disk);
+  t.assertEquals(totals.files, 1);
+  t.assertTrue(totals.directories >= 3);
+});
+
+t.test("os: boot, shell and syscalls", function() {
+  let system = os.boot(nil);
+  t.assertEquals(system.platform, "goon-os");
+  t.assertEquals(system.booted, 1);
+  t.assertTrue(system.machine.cpu.logical >= 1);
+  t.assertEquals(len(system.devices), 3);
+  t.assertTrue(os.device(system, "console") != nil);
+  t.assertEquals(os.device(system, "nope"), nil);
+  t.assertEquals(os.syscall(system, 8, []), 0);
+
+  os.startShell(system);
+  os.feed(system, "echo hello\n");
+  os.feed(system, "mkdir /data\n");
+  os.feed(system, "write /data/a.txt abc\n");
+  os.feed(system, "cat /data/a.txt\n");
+  os.feed(system, "exit\n");
+  os.run(system, 400);
+  let output = os.consoleOutput(system);
+  t.assertTrue(contains(output, "hello"));
+  t.assertTrue(contains(output, "abc"));
+  t.assertFalse(contains(output, "unknown command"));
+  let shell = os.processById(system, 1);
+  t.assertEquals(shell.state, "done");
+  t.assertEquals(shell.exitCode, 0);
+  t.assertFalse(os.runnable(system));
+  t.assertTrue(system.syscallCount > 0);
+  t.assertEquals(len(os.processList(system)), 1);
+});
+
+t.test("os: processes, scheduling and memory", function() {
+  let system = os.boot(nil);
+  let slices = [];
+  os.spawn(system, "worker", function(process, system) {
+    push(slices, process.pid);
+    if (process.cpuTime >= 2) {
+      os.exitProcess(system, 7);
+      return;
+    }
+    os.yieldProcess(system);
+  });
+  os.spawn(system, "other", function(process, system) {
+    push(slices, process.pid);
+    os.exitProcess(system, 0);
+  });
+  t.assertEquals(kernel.usedFrames(system.memoryFrames), 8);
+  t.assertEquals(system.addressSpace.mappings, 8);
+  os.run(system, 20);
+  t.assertTrue(len(slices) >= 4);
+  t.assertEquals(os.processById(system, 1).exitCode, 7);
+  t.assertEquals(os.processById(system, 2).exitCode, 0);
+  t.assertEquals(kernel.usedFrames(system.memoryFrames), 0);
+  t.assertEquals(system.addressSpace.mappings, 0);
+  t.assertTrue(system.switches >= 4);
+});
+
+t.test("3d: vectors", function() {
+  t.assertEquals(d3.dot(d3.vec(1, 2, 3), d3.vec(4, 5, 6)), 32);
+  let product = d3.cross(d3.vec(1, 0, 0), d3.vec(0, 1, 0));
+  t.assertTrue(_close(product.z, 1));
+  t.assertTrue(_close(d3.magnitude(d3.vec(3, 4, 0)), 5));
+  let unit = d3.normalize(d3.vec(0, 5, 0));
+  t.assertTrue(_close(unit.y, 1));
+});
+
+t.test("3d: primitives", function() {
+  t.assertEquals(len(d3.cube(2).vertices), 8);
+  t.assertEquals(len(d3.cube(2).faces), 6);
+  t.assertEquals(len(d3.sphere(1, 8, 6).vertices), 56);
+  t.assertEquals(len(d3.sphere(1, 8, 6).faces), 48);
+  t.assertEquals(len(d3.torus(1, 0.3, 12, 8).vertices), 96);
+  t.assertEquals(len(d3.cylinder(1, 2, 10).vertices), 22);
+  t.assertEquals(len(d3.cone(1, 2, 10).vertices), 12);
+  t.assertEquals(len(d3.plane(4, 4).vertices), 25);
+  t.assertEquals(len(d3.pyramid(2, 2).vertices), 5);
+});
+
+t.test("3d: projection and render", function() {
+  let camera = d3.camera(d3.vec(0, 0, 5), d3.vec(0, 0, 0), d3.vec(0, 1, 0), 60, 0.1, 100);
+  let center = d3.project(camera, d3.vec(0, 0, 0), 200, 100);
+  t.assertTrue(_close(center.x, 100));
+  t.assertTrue(_close(center.y, 50));
+  t.assertTrue(d3.project(camera, d3.vec(0, 0, 10), 200, 100) == nil);
+  let scope = d3.scene([
+    d3.object(d3.cube(1.5), d3.vec(0, 0, 0), d3.vec(0.4, 0.6, 0),
+      d3.vec(1, 1, 1), d3.color(200, 240, 74)),
+  ]);
+  let canvas = gfxCreate(200, 150, [12, 14, 20]);
+  t.assertTrue(d3.renderCanvas(canvas, scope, camera, {}) > 0);
+});
+
+t.test("fluid: solver keeps fields stable", function() {
+  let sim = fl.smoke(24, 24, {iterations: 4});
+  t.assertEquals(fl.totalDye(sim), 0);
+  t.assertEquals(fl.maxSpeed(sim), 0);
+  fl.step(sim);
+  t.assertEquals(fl.totalDye(sim), 0);
+  t.assertEquals(fl.maxSpeed(sim), 0);
+  fl.splat(sim, 12, 16, 0, -6,
+    {color: fl.color(200, 240, 74), radius: 4, strength: 1});
+  t.assertTrue(fl.totalDye(sim) > 0);
+  t.assertTrue(fl.maxSpeed(sim) > 0);
+  fl.step(sim);
+  t.assertTrue(fl.totalDye(sim) > 0);
+  fl.reset(sim);
+  t.assertEquals(fl.totalDye(sim), 0);
+});
+
+t.test("fluid: render to a canvas", function() {
+  let sim = fl.smoke(16, 16, {iterations: 3});
+  fl.splat(sim, 8, 12, 0, -4,
+    {color: fl.color(120, 200, 255), radius: 3, strength: 1});
+  fl.step(sim);
+  let canvas = gfxCreate(64, 64, [0, 0, 0]);
+  t.assertTrue(fl.renderCanvas(canvas, sim, {}) != nil);
+});
+
+t.test("grid: create, sample, stats and clone", function() {
+  let g = gr.create(10, 10, 0);
+  gr.set(g, 2, 3, 5);
+  t.assertEquals(gr.get(g, 2, 3), 5);
+  t.assertTrue(_close(gr.sample(g, 2, 3), 5));
+  t.assertEquals(gr.total(g), 5);
+  t.assertEquals(gr.maximum(g), 5);
+  gr.fill(g, 2);
+  t.assertEquals(gr.total(g), 200);
+  let c = gr.clone(g);
+  gr.set(g, 0, 0, 9);
+  t.assertEquals(gr.get(c, 0, 0), 2);
+});
+
+t.test("fields: gradient, laplacian and advection", function() {
+  let lin = gr.create(12, 12, 0);
+  for y in range(0, 12) {
+    for x in range(0, 12) { gr.set(lin, x, y, 2 * x + 3 * y); }
+  }
+  let grad = fld.gradient(lin);
+  t.assertTrue(_close(gr.get(grad.x, 5, 5), 2));
+  t.assertTrue(_close(gr.get(grad.y, 5, 5), 3));
+  let quad = gr.create(12, 12, 0);
+  for y in range(0, 12) {
+    for x in range(0, 12) { gr.set(quad, x, y, x * x + y * y); }
+  }
+  t.assertTrue(_close(gr.get(fld.laplacian(quad), 5, 5), 4));
+  let blob = gr.create(12, 12, 0);
+  gr.set(blob, 6, 6, 1);
+  let zero = gr.create(12, 12, 0);
+  let moved = fld.advect(blob, zero, zero, 0.2);
+  t.assertTrue(_close(gr.get(moved, 6, 6), 1));
+});
+
+t.test("solver: projection and diffusion", function() {
+  let n = 16;
+  let u = gr.create(n, n, 0);
+  let v = gr.create(n, n, 0);
+  for y in range(0, n) {
+    for x in range(0, n) { gr.set(u, x, y, x); }
+  }
+  let before = _interiorPeak(fld.divergence(u, v), 2);
+  slv.project(u, v, 120);
+  let after = _interiorPeak(fld.divergence(u, v), 2);
+  t.assertTrue(after < before);
+  let flat = gr.create(8, 8, 5);
+  slv.diffuse(flat, 0.2, 5);
+  t.assertTrue(_close(gr.get(flat, 4, 4), 5));
+});
+
+t.test("fieldview: colormap and render", function() {
+  t.assertEquals(fv.ramp(fv.grayscale, 0), [0, 0, 0]);
+  t.assertEquals(fv.ramp(fv.grayscale, 1), [255, 255, 255]);
+  let g = gr.create(8, 8, 0);
+  for y in range(0, 8) {
+    for x in range(0, 8) { gr.set(g, x, y, x); }
+  }
+  let canvas = gfxCreate(64, 64, [0, 0, 0]);
+  t.assertTrue(fv.renderCanvas(canvas, g, {map: fv.viridis}) != nil);
+});
+
+t.test("game: easing, tween and particles", function() {
+  t.assertEquals(game.linear(0.5), 0.5);
+  t.assertTrue(_close(game.easeOutQuad(0.5), 0.75));
+  t.assertTrue(_close(game.easeInQuad(0.5), 0.25));
+  t.assertTrue(_close(game.easeInOutQuad(0.25), 0.125));
+  t.assertTrue(_close(game.easeOutCubic(0.5), 0.875));
+  t.assertTrue(_close(game.tween(0, 10, 0.5, game.easeInQuad), 2.5));
+  t.assertTrue(_close(game.tween(0, 10, 0.5, game.linear), 5));
+  t.assertEquals(game.shake(10, 0, 10), [0, 10]);
+  t.assertEquals(game.shake(10, 2, 10), [0, 0]);
+  let pool = game.particlesWith({gravity: 100, color: "red"});
+  pool.spawn(0, 0, 3, 10);
+  t.assertEquals(len(pool.items), 3);
+  t.assertEquals(pool.items[0].color, "red");
+  pool.update(0.05);
+  t.assertTrue(len(pool.items) <= 3);
+  let plain = game.particles();
+  plain.spawn(0, 0, 2, 5);
+  t.assertEquals(len(plain.items), 2);
+  t.assertEquals(game.clamp01(-1), 0);
+  t.assertEquals(game.clamp01(2), 1);
+  t.assertEquals(game.approach(0, 10, 3), 3);
+  t.assertEquals(game.approach(9, 10, 3), 10);
+  t.assertEquals(game.wrap(5, 0, 4), 1);
+  t.assertEquals(game.pingPong(5, 4), 3);
+  t.assertTrue(_close(game.smoothStep(0.5), 0.5));
+  t.assertTrue(_close(game.angleTo(0, 0, 1, 0), 0));
+  t.assertTrue(game.circleOverlap(0, 0, 1, 1, 0, 1));
+  t.assertFalse(game.circleOverlap(0, 0, 1, 5, 0, 1));
+  let hit = game.hits(game.rectangle(0, 0, 10, 10),
+    [game.rectangle(20, 20, 5, 5), game.rectangle(5, 5, 5, 5)]);
+  t.assertTrue(hit != nil);
+  t.assertEquals(hit.x, 5);
+});
+
+t.test("desktop: layout helpers", function() {
+  t.assertEquals(desktop.centered(1000, 800, 400, 300), [300, 250]);
+  let column = desktop.column(10, 20, 200, 5);
+  t.assertEquals(column.next(30), 20);
+  t.assertEquals(column.next(30), 55);
+  t.assertEquals(column.x, 10);
+  t.assertEquals(column.width, 200);
+  let row = desktop.row(10, 20, 30, 5);
+  t.assertEquals(row.next(40), 10);
+  t.assertEquals(row.next(40), 55);
 });
 
 t.exitWithSummary();

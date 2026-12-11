@@ -1,0 +1,133 @@
+// Numerical solvers for 2D grids: Jacobi / Gauss-Seidel iteration, the Poisson
+// equation, scalar diffusion, and incompressible velocity projection.
+//
+//   let p = solver.poisson(rhs, 40);            // solve laplacian(p) = rhs
+//   solver.project(u, v, 40);                   // make (u, v) divergence-free
+//   solver.diffuse(field, 0.05, 20);            // blur / viscosity
+//
+// These are the building blocks behind fluid and other field simulations.
+// The Poisson solve uses zero-flux (Neumann) walls, matching the boundary
+// convention in the `fields` module.
+
+let grid = import("grid");
+let fields = import("fields");
+
+// Sets the border of a grid to zero (Dirichlet wall for the pressure solve).
+function _zeroBorder(g) {
+  let d = g.data;
+  let w = g.width;
+  let h = g.height;
+  for i in range(0, w) {
+    d[i] = 0;
+    d[i + (h - 1) * w] = 0;
+  }
+  for j in range(0, h) {
+    d[j * w] = 0;
+    d[j * w + w - 1] = 0;
+  }
+}
+
+// Jacobi iteration for laplacian(x) = rhs, writing into `target`.
+// `target` is also the initial guess (use a zero grid for the first solve).
+// The border is held at zero.
+function jacobi(target, rhs, iterations) {
+  let w = target.width;
+  let h = target.height;
+  let t = target.data;
+  let b = rhs.data;
+  for k in range(0, iterations) {
+    for y in range(1, h - 1) {
+      for x in range(1, w - 1) {
+        let i = x + y * w;
+        t[i] = (b[i] + t[i - 1] + t[i + 1] + t[i - w] + t[i + w]) * 0.25;
+      }
+    }
+    _zeroBorder(target);
+  }
+  return target;
+}
+
+// Gauss-Seidel iteration (in place, converges faster than Jacobi).
+function gaussSeidel(target, rhs, iterations) {
+  let w = target.width;
+  let h = target.height;
+  let t = target.data;
+  let b = rhs.data;
+  for k in range(0, iterations) {
+    for y in range(1, h - 1) {
+      for x in range(1, w - 1) {
+        let i = x + y * w;
+        t[i] = (b[i] + t[i - 1] + t[i + 1] + t[i - w] + t[i + w]) * 0.25;
+      }
+    }
+    _zeroBorder(target);
+  }
+  return target;
+}
+
+// Convenience: solves laplacian(p) = rhs from a zero initial guess.
+function poisson(rhs, iterations) {
+  let p = grid.create(rhs.width, rhs.height, 0);
+  return jacobi(p, rhs, iterations);
+}
+
+// Makes a 2D velocity field divergence-free by solving for pressure and
+// subtracting its gradient. Mutates u and v in place; returns the pressure.
+// Allocates its own scratch grids; see projectInto to reuse them.
+function project(u, v, iterations) {
+  let p = grid.create(u.width, u.height, 0);
+  let div = grid.create(u.width, u.height, 0);
+  return projectInto(u, v, p, div, iterations);
+}
+
+// Like project, but reuses the pressure and divergence scratch grids. Keeping
+// them across frames also warm-starts the pressure solve, so it converges
+// faster.
+function projectInto(u, v, p, div, iterations) {
+  let w = u.width;
+  let h = u.height;
+  let ud = u.data;
+  let vd = v.data;
+  let dd = div.data;
+  for y in range(1, h - 1) {
+    for x in range(1, w - 1) {
+      let i = x + y * w;
+      dd[i] = -0.5 * (ud[i + 1] - ud[i - 1] + vd[i + w] - vd[i - w]);
+    }
+  }
+  _zeroBorder(div);
+  jacobi(p, div, iterations);
+  let pd = p.data;
+  for y in range(1, h - 1) {
+    for x in range(1, w - 1) {
+      let i = x + y * w;
+      ud[i] -= 0.5 * (pd[i + 1] - pd[i - 1]);
+      vd[i] -= 0.5 * (pd[i + w] - pd[i - w]);
+    }
+  }
+  fields.boundary(u, 1);
+  fields.boundary(v, 2);
+  return p;
+}
+
+// Solves (field - amount * laplacian(field)) = original, i.e. a diffusion /
+// blur step. Mutates `field` in place and returns it.
+function diffuse(field, amount, iterations) {
+  let w = field.width;
+  let h = field.height;
+  let b = grid.clone(field);
+  let bd = b.data;
+  let t = field.data;
+  let reciprocal = 1 / (1 + 4 * amount);
+  for k in range(0, iterations) {
+    for y in range(1, h - 1) {
+      for x in range(1, w - 1) {
+        let i = x + y * w;
+        t[i] = (bd[i] + amount * (t[i - 1] + t[i + 1] + t[i - w] + t[i + w])) *
+          reciprocal;
+      }
+    }
+    fields.boundary(field, 0);
+  }
+  return field;
+}

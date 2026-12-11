@@ -6,9 +6,9 @@
 
 let html = import("html");
 let paths = import("paths");
+let url = import("url");
 
-const _HEX = "0123456789ABCDEF";
-
+// Substitutes {{ name }} placeholders in one pass.
 function template(source, values) {
   let result = source;
   for key in keys(values) {
@@ -18,74 +18,20 @@ function template(source, values) {
   return result;
 }
 
-function _hexValue(ch) {
-  let value = indexOf(_HEX, upper(ch));
-  if (value < 0) {
-    error("invalid percent-encoding near: " + ch);
-  }
-  return value;
-}
-
 function urlEncode(value) {
-  let text = str(value);
-  let result = "";
-  for i in range(0, len(text)) {
-    let ch = text[i];
-    let code = ord(ch);
-    let isSafe = (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9");
-    if (isSafe or ch == "-" or ch == "_" or ch == "." or ch == "~") {
-      result += ch;
-    } else if (code < 256) {
-      result += "%" + _HEX[int(code / 16) % 16] + _HEX[code % 16];
-    } else {
-      result += ch;
-    }
-  }
-  return result;
+  return url.encode(str(value));
 }
 
 function urlDecode(value) {
-  let result = "";
-  let i = 0;
-  while (i < len(value)) {
-    let ch = value[i];
-    if (ch == "%" and i + 2 < len(value)) {
-      let code = _hexValue(value[i + 1]) * 16 + _hexValue(value[i + 2]);
-      result += chr(code);
-      i += 3;
-    } else if (ch == "+") {
-      result += " ";
-      i += 1;
-    } else {
-      result += ch;
-      i += 1;
-    }
-  }
-  return result;
+  return url.decode(replace(str(value), "+", " "));
 }
 
 function queryString(params) {
-  let parts = [];
-  for key in keys(params) {
-    push(parts, urlEncode(key) + "=" + urlEncode(str(params[key])));
-  }
-  return join(parts, "&");
+  return url.buildQuery(params);
 }
 
 function parseQuery(text) {
-  let result = {};
-  for part in split(text, "&") {
-    if (len(part) == 0) {
-      continue;
-    }
-    let equals = indexOf(part, "=");
-    if (equals < 0) {
-      result[urlDecode(part)] = "";
-    } else {
-      result[urlDecode(slice(part, 0, equals))] = urlDecode(slice(part, equals + 1, len(part)));
-    }
-  }
-  return result;
+  return url.parseQuery(text);
 }
 
 function slug(value) {
@@ -118,6 +64,11 @@ function pageWithHead(title, body, head) {
 
 function meta(name, content) {
   return html.voidTag("meta", {name: name, content: content});
+}
+
+// The responsive viewport meta tag.
+function viewport() {
+  return html.viewport();
 }
 
 function stylesheetLink(href) {
@@ -202,6 +153,7 @@ function fromFile(path) {
 // Returns a list of {path, content} maps ready for writeSite.
 function bundle(config) {
   let title = _value(config, "title", "Page");
+  let language = _value(config, "lang", "en");
   let bodyHtml = _text(_value(config, "html", ""));
   let cssText = _text(_value(config, "css", ""));
   let jsText = _text(_value(config, "js", ""));
@@ -213,7 +165,7 @@ function bundle(config) {
 
   let document = bodyHtml;
   if (indexOf(lower(bodyHtml), "<html") < 0) {
-    document = html.document(title, head, html.raw(bodyHtml));
+    document = html.documentLang(title, language, head, html.raw(bodyHtml));
   }
 
   let files = [];

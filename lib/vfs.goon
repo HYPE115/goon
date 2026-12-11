@@ -1,0 +1,281 @@
+// In-memory virtual filesystem: directories, files, a working directory and
+// path resolution. It is the storage layer an OS (or a sandbox) can use when
+// it must not touch the host disk.
+//
+//   let vfs = import("vfs");
+//   let disk = vfs.create();
+//   vfs.mkdir(disk, "/home");
+//   vfs.write(disk, "/home/notes.txt", "hello");
+//   print(vfs.read(disk, "/home/notes.txt"));   // hello
+//   print(vfs.list(disk, "/home"));             // ["notes.txt"]
+//   vfs.chdir(disk, "/home");
+//   print(vfs.list(disk, "."));                 // ["notes.txt"]
+//
+// Paths accept / or \ and resolve . and .. against the working directory.
+// Every entry is a map: files are {type: "file", data, size}, directories are
+// {type: "dir", children}.
+
+function _directory() {
+  return {type: "dir", children: {}};
+}
+
+function _file(data) {
+  return {type: "file", data: data, size: len(data)};
+}
+
+function _join(parts, separator) {
+  let text = "";
+  for i in range(0, len(parts)) {
+    if (i > 0) {
+      text += separator;
+    }
+    text += str(parts[i]);
+  }
+  return text;
+}
+
+function create() {
+  return {root: _directory(), cwd: "/"};
+}
+
+// Normalizes a path to an absolute one, resolving . and .. from `fs.cwd`.
+function normalize(fs, path) {
+  let text = replace(str(path), "\\", "/");
+  let parts = [];
+  if (len(text) == 0 or text[0] != "/") {
+    for part in split(fs.cwd, "/") {
+      if (part != "") {
+        push(parts, part);
+      }
+    }
+  }
+  for part in split(text, "/") {
+    if (part == "" or part == ".") {
+      continue;
+    }
+    if (part == "..") {
+      if (len(parts) > 0) {
+        parts = slice(parts, 0, len(parts) - 1);
+      }
+      continue;
+    }
+    push(parts, part);
+  }
+  return "/" + _join(parts, "/");
+}
+
+function parentPath(path) {
+  let parts = [];
+  for part in split(path, "/") {
+    if (part != "") {
+      push(parts, part);
+    }
+  }
+  if (len(parts) <= 1) {
+    return "/";
+  }
+  return "/" + _join(slice(parts, 0, len(parts) - 1), "/");
+}
+
+function baseName(path) {
+  let parts = [];
+  for part in split(path, "/") {
+    if (part != "") {
+      push(parts, part);
+    }
+  }
+  if (len(parts) == 0) {
+    return "/";
+  }
+  return parts[len(parts) - 1];
+}
+
+// The entry at `path`, or nil.
+function _node(fs, path) {
+  let normalized = normalize(fs, path);
+  if (normalized == "/") {
+    return fs.root;
+  }
+  let current = fs.root;
+  for part in split(slice(normalized, 1, len(normalized)), "/") {
+    if (current.type != "dir" or not has(current.children, part)) {
+      return nil;
+    }
+    current = current.children[part];
+  }
+  return current;
+}
+
+function exists(fs, path) {
+  return _node(fs, path) != nil;
+}
+
+function isDirectory(fs, path) {
+  let node = _node(fs, path);
+  return node != nil and node.type == "dir";
+}
+
+function mkdir(fs, path) {
+  let normalized = normalize(fs, path);
+  if (normalized == "/") {
+    return true;
+  }
+  let current = fs.root;
+  for part in split(slice(normalized, 1, len(normalized)), "/") {
+    if (not has(current.children, part)) {
+      current.children[part] = _directory();
+    } else if (current.children[part].type != "dir") {
+      error("vfs: not a directory: " + normalized);
+    }
+    current = current.children[part];
+  }
+  return true;
+}
+
+// Creates (or replaces) a file, making the parent directories.
+function write(fs, path, data) {
+  let normalized = normalize(fs, path);
+  let parent = parentPath(normalized);
+  mkdir(fs, parent);
+  let directory = _node(fs, parent);
+  let name = baseName(normalized);
+  if (has(directory.children, name) and directory.children[name].type == "dir") {
+    error("vfs: is a directory: " + normalized);
+  }
+  directory.children[name] = _file(str(data));
+  return len(str(data));
+}
+
+function append(fs, path, data) {
+  let existing = "";
+  if (exists(fs, path)) {
+    existing = read(fs, path);
+  }
+  return write(fs, path, existing + str(data));
+}
+
+function read(fs, path) {
+  let node = _node(fs, path);
+  if (node == nil) {
+    error("vfs: no such file: " + normalize(fs, path));
+  }
+  if (node.type != "file") {
+    error("vfs: is a directory: " + normalize(fs, path));
+  }
+  return node.data;
+}
+
+// Entry names in a directory (sorted), or the file name itself.
+function list(fs, path) {
+  let node = _node(fs, path);
+  if (node == nil) {
+    error("vfs: no such directory: " + normalize(fs, path));
+  }
+  if (node.type == "file") {
+    return [baseName(normalize(fs, path))];
+  }
+  return sort(keys(node.children));
+}
+
+// [{name, type, size}] for a directory, sorted by name.
+function listDetailed(fs, path) {
+  let node = _node(fs, path);
+  if (node == nil) {
+    error("vfs: no such directory: " + normalize(fs, path));
+  }
+  let entries = [];
+  if (node.type == "file") {
+    push(entries, {name: baseName(normalize(fs, path)), type: "file", size: node.size});
+    return entries;
+  }
+  for name in sort(keys(node.children)) {
+    let child = node.children[name];
+    let size = 0;
+    if (child.type == "file") {
+      size = child.size;
+    }
+    push(entries, {name: name, type: child.type, size: size});
+  }
+  return entries;
+}
+
+function stat(fs, path) {
+  let node = _node(fs, path);
+  if (node == nil) {
+    return nil;
+  }
+  let result = {type: node.type, size: 0, entries: 0};
+  if (node.type == "file") {
+    result.size = node.size;
+  } else {
+    result.entries = len(keys(node.children));
+  }
+  return result;
+}
+
+function remove(fs, path) {
+  let normalized = normalize(fs, path);
+  if (normalized == "/") {
+    error("vfs: cannot remove the root directory");
+  }
+  let parent = _node(fs, parentPath(normalized));
+  if (parent == nil or parent.type != "dir") {
+    return false;
+  }
+  let name = baseName(normalized);
+  if (not has(parent.children, name)) {
+    return false;
+  }
+  delete(parent.children, name);
+  return true;
+}
+
+function rename(fs, from, to) {
+  let source = normalize(fs, from);
+  let target = normalize(fs, to);
+  if (not exists(fs, source)) {
+    error("vfs: no such file: " + source);
+  }
+  if (exists(fs, target)) {
+    error("vfs: already exists: " + target);
+  }
+  let node = _node(fs, source);
+  if (node.type == "file") {
+    write(fs, target, node.data);
+  } else {
+    mkdir(fs, target);
+  }
+  remove(fs, source);
+  return target;
+}
+
+function chdir(fs, path) {
+  let node = _node(fs, path);
+  if (node == nil) {
+    error("vfs: no such directory: " + normalize(fs, path));
+  }
+  if (node.type != "dir") {
+    error("vfs: not a directory: " + normalize(fs, path));
+  }
+  fs.cwd = normalize(fs, path);
+  return fs.cwd;
+}
+
+// Total files, directories and bytes stored.
+function usage(fs) {
+  let totals = {files: 0, directories: 0, bytes: 0};
+  _count(fs.root, totals);
+  return totals;
+}
+
+function _count(node, totals) {
+  if (node.type == "file") {
+    totals.files += 1;
+    totals.bytes += node.size;
+    return;
+  }
+  totals.directories += 1;
+  for name in keys(node.children) {
+    _count(node.children[name], totals);
+  }
+}

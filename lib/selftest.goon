@@ -31,6 +31,7 @@ let web = import("web");
 let js = import("js");
 let router = import("router");
 let server = import("server");
+let site = import("site");
 let cookie = import("cookie");
 let session = import("session");
 let multipart = import("multipart");
@@ -552,6 +553,21 @@ t.test("html", function() {
   t.assertTrue(contains(document, "<title>Title</title>"));
   t.assertTrue(contains(document, "<h1>Hi</h1>"));
   t.assertTrue(contains(document, "<!DOCTYPE html>"));
+  t.assertEquals(html.classes(["a", "b"]), "a b");
+  t.assertEquals(html.classes({a: true, b: false}), "a");
+  t.assertEquals(
+    html.render(html.div({id: "x"}, [html.h1(nil, "Hi"), html.p(nil, "y")])),
+    "<div id=\"x\"><h1>Hi</h1><p>y</p></div>"
+  );
+  t.assertEquals(
+    html.render(html.tag("p", html.attrs({class: "a"}, {id: "b"}), "x")),
+    "<p class=\"a\" id=\"b\">x</p>"
+  );
+  t.assertEquals(html.render(html.br()), "<br>");
+  t.assertTrue(contains(html.render(html.viewport()), "width=device-width"));
+  t.assertEquals(html.render(html.doctype()), "<!DOCTYPE html>\n");
+  t.assertTrue(contains(html.documentLang("T", "fr", nil, html.p(nil, "x")), "<html lang=\"fr\">"));
+  t.assertTrue(contains(html.render(html.icon("favicon.png")), "rel=\"icon\""));
 });
 
 t.test("html: elements", function() {
@@ -587,15 +603,44 @@ t.test("css", function() {
   t.assertEquals(css.classRule("card", {color: "red"}), ".card {\n  color: red;\n}\n");
   t.assertTrue(contains(css.media("(max-width: 600px)", css.rule("body", {padding: "0"})), "@media (max-width: 600px)"));
   t.assertTrue(contains(css.variables({accent: "#f00"}), "--accent: #f00;"));
+  t.assertEquals(css.inline({color: "red", margin: 0}), "color: red; margin: 0;");
+  t.assertTrue(contains(css.hover(".b", {opacity: 0}), ".b:hover"));
+  t.assertTrue(contains(css.focus(".b", {outline: "none"}), ".b:focus"));
+  t.assertTrue(contains(css.mediaMax(600, "x"), "(max-width: 600px)"));
+  t.assertTrue(contains(css.mediaMin(600, "x"), "(min-width: 600px)"));
+  t.assertTrue(contains(css.dark("x"), "prefers-color-scheme: dark"));
+  t.assertEquals(css.transitionValue(["opacity", "transform"], 300, "ease"), "opacity 300ms ease, transform 300ms ease");
+  t.assertEquals(css.transformValue({translate: [10, 4], rotate: 8}), "translate(10px, 4px) rotate(8deg)");
+  t.assertEquals(css.shadow(0), "none");
+  t.assertEquals(css.gradient(90, ["#000", "#fff"]), "linear-gradient(90deg, #000, #fff)");
+  t.assertEquals(css.flex("column", "center", "center", 8)["display"], "flex");
+  t.assertEquals(css.grid(3, 8)["grid-template-columns"], "repeat(3, 1fr)");
+  let effect = css.fadeIn({duration: 400});
+  t.assertTrue(contains(effect, "@keyframes goon-fade-in"));
+  t.assertTrue(contains(effect, "400ms"));
+  t.assertTrue(contains(css.shimmer(nil), "goon-shimmer"));
+  t.assertEquals(css.minify("a { color: red; }"), "a{color:red}");
+  t.assertTrue(contains(css.focusVisible(".b", {outline: "2px"}), ".b:focus-visible"));
+  t.assertTrue(contains(css.disabled(".b", {opacity: 0.5}), ".b:disabled"));
+  t.assertTrue(contains(css.container("(min-width: 400px)", "x"), "@container"));
+  t.assertTrue(contains(css.supports("(display: grid)", "x"), "@supports (display: grid)"));
+  t.assertTrue(contains(css.reset(), "box-sizing: border-box"));
+  t.assertTrue(contains(css.srOnly(), ".sr-only"));
+  t.assertEquals(css.animationValue("fade", 300, "ease-out"), "fade 300ms ease-out");
 });
 
 t.test("web", function() {
   t.assertEquals(web.template("Hello {{name}}!", {name: "Goon"}), "Hello Goon!");
+  t.assertEquals(web.template("{{a}} {{b}}", {a: 1, b: 2}), "1 2");
+  t.assertEquals(web.template("{{ missing }}", {}), "{{ missing }}");
   t.assertEquals(web.urlEncode("a b&c"), "a%20b%26c");
   t.assertEquals(web.urlDecode("a%20b%26c"), "a b&c");
   t.assertEquals(web.queryString({q: "a b", page: 2}), "q=a%20b&page=2");
   t.assertEquals(web.parseQuery("q=a%20b&page=2"), {q: "a b", page: "2"});
   t.assertEquals(web.slug("Hello, GOON World!"), "hello-goon-world");
+  t.assertTrue(contains(html.render(web.viewport()), "viewport"));
+  let langFiles = web.bundle({title: "T", lang: "fr", html: "<p>x</p>"});
+  t.assertTrue(contains(langFiles[0].content, "<html lang=\"fr\">"));
 });
 
 t.test("web: inject native html", function() {
@@ -698,6 +743,23 @@ t.test("js helpers", function() {
   t.assertEquals(js.console("ok"), "console.log(\"ok\");");
   t.assertTrue(contains(js.fetchJson("/api", "render"), "fetch(\"/api\")"));
   t.assertTrue(contains(js.fetchJson("/api", "render"), ".then(render)"));
+  t.assertEquals(js.addClass("#a", "on"),
+    "document.querySelector(\"#a\").classList.add(\"on\");");
+  t.assertEquals(js.toggleClass("#a", "on", true),
+    "document.querySelector(\"#a\").classList.toggle(\"on\", true);");
+  t.assertTrue(contains(js.reveal(".card", "visible", {}), "IntersectionObserver"));
+  t.assertTrue(contains(js.reveal(".card", "visible", {}), "classList.add(\"visible\")"));
+  t.assertTrue(contains(js.debounce("f", 100), "setTimeout"));
+  t.assertTrue(contains(js.throttle("f", 100), "_goonThrottled"));
+  t.assertTrue(contains(js.animate("#a", [{opacity: 0}], {duration: 1}), ".animate("));
+  t.assertTrue(contains(js.store("theme", "dark"), "localStorage.setItem"));
+  t.assertTrue(contains(js.fetchText("/x", "render"), "response.text()"));
+  t.assertTrue(contains(js.onAll(".x", "click", "f"), "forEach"));
+  t.assertTrue(contains(js.delegate("#list", "li", "click", "f"), "closest(\"li\")"));
+  t.assertTrue(contains(js.setAttr("#a", "x", 1), "setAttribute(\"x\", \"1\")"));
+  t.assertTrue(contains(js.removeElement("#a"), ".remove();"));
+  t.assertTrue(contains(js.toggleOnClick("#a", "on"), "classList.toggle(\"on\")"));
+  t.assertTrue(contains(js.append("#a", "<b>x</b>"), "insertAdjacentHTML"));
 });
 
 t.test("web: writeSite", function() {
@@ -712,6 +774,41 @@ t.test("web: writeSite", function() {
   t.assertEquals(count, 2);
   t.assertEquals(readFile(paths.joinPath([base, "index.html"])), "<h1>Home</h1>");
   t.assertTrue(fileExists(paths.joinPath([base, "posts", "one.html"])));
+  removeDir(base);
+});
+
+t.test("site: pack, extract and serve", function() {
+  let base = paths.joinPath([_tempDir(), "goon-site-pack-test"]);
+  if (fileExists(base)) {
+    removeDir(base);
+  }
+  let source = paths.joinPath([base, "public"]);
+  mkdirAll(paths.joinPath([source, "assets"]));
+  writeFile(paths.joinPath([source, "index.html"]), "<h1>Home</h1>");
+  writeFile(paths.joinPath([source, "style.css"]), "body { color: red; }");
+  let binary = [0, 255, 1, 254, 128, 10];
+  writeFile(paths.joinPath([source, "assets", "logo.bin"]), binary);
+
+  let files = site.collect(source);
+  t.assertEquals(len(files), 3);
+  let packed = paths.joinPath([base, "site.goon"]);
+  t.assertEquals(site.pack(source, packed, {name: "test-site"}), 3);
+  let generated = readFile(packed);
+  t.assertTrue(contains(generated, "let files = ["));
+  t.assertTrue(contains(generated, "site.main(files, args());"));
+
+  let output = paths.joinPath([base, "out"]);
+  t.assertEquals(site.extract(files, output), 3);
+  t.assertEquals(readFile(paths.joinPath([output, "index.html"])), "<h1>Home</h1>");
+  t.assertEquals(readBytes(paths.joinPath([output, "assets", "logo.bin"])), binary);
+
+  let serve = site.handler(files);
+  let page = serve({path: "/", method: "GET"});
+  t.assertEquals(page.status, 200);
+  t.assertEquals(page.body, "<h1>Home</h1>");
+  let asset = serve({path: "/assets/logo.bin", method: "GET"});
+  t.assertEquals(asset.body, binary);
+  t.assertEquals(serve({path: "/missing", method: "GET"}).status, 404);
   removeDir(base);
 });
 

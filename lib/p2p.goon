@@ -1,0 +1,385 @@
+// Peer-to-peer networking toolkit.
+//
+// Transport-agnostic: it manages peer identities and a peer table, a JSON
+// wire format, gossip relay with duplicate suppression and a handler
+// registry. Open the transport yourself (WebSocket, HTTP, files, stdin) and
+// hand frames to `route`, `gossip` and `hello`.
+//
+//   let p2p = import("p2p");
+//   let node = p2p.create();
+//   p2p.addPeer(node, p2p.peer(nil, "127.0.0.1:9000"));
+//   p2p.on(node, "chat", function(incoming) { print(incoming.payload); });
+//
+//   let outgoing = p2p.gossip(node, p2p.message(node, "chat", "hello"), 4);
+//   for delivery in outgoing {
+//     ws.send(socket, p2p.encode(delivery.message));
+//   }
+//
+//   let incoming = p2p.decode(text);   // nil when the frame is not JSON
+//   p2p.route(node, incoming);
+//
+// Timestamps are caller-provided (`touch`, `isAlive`, `prune`) so the module
+// stays deterministic and needs no clock permission: pass clock() yourself.
+
+let json = import("json");
+let rnd = import("random");
+
+// Protocol version announced by `hello`; peers with another version are
+// ignored instead of being added to the table.
+const PROTOCOL = "goon-p2p/1";
+
+// ------------------------------- Identity ----------------------------------
+
+// A short random peer id (12 hex characters, 48 bits).
+function newId() {
+  return rnd.randomHex(12);
+}
+
+// The first six characters of an id, for logs and messages.
+function shortId(id) {
+  if (id == nil) {
+    return "?";
+  }
+  let text = str(id);
+  if (len(text) <= 6) {
+    return text;
+  }
+  return slice(text, 0, 6);
+}
+
+// A peer entry. `id` defaults to a fresh random id; `metadata` is any value
+// the caller wants to keep next to the peer (version, tags, latency...).
+function peer(id, address, metadata) {
+  if (id == nil) {
+    id = newId();
+  }
+  return {
+    id: id,
+    address: address,
+    metadata: metadata,
+    lastSeen: 0,
+    failures: 0
+  };
+}
+
+// Records activity from a peer: clears its failure count and stamps it.
+function touch(entry, now) {
+  entry.lastSeen = now;
+  entry.failures = 0;
+  return entry;
+}
+
+// Records a failed exchange; `stay` peers are dropped by `prune` once
+// `maxFailures` is exceeded.
+function fail(entry) {
+  entry.failures += 1;
+  return entry;
+}
+
+// True when the peer was seen within `timeout` (in the same unit as `now`).
+function isAlive(entry, now, timeout) {
+  return now - entry.lastSeen <= timeout;
+}
+
+// -------------------------------- Node -------------------------------------
+
+// Creates a peer-to-peer node. `options` may hold `ttl` (gossip hop limit,
+// default 8) and `seenLimit` (remembered message ids, default 4096).
+function create(id, options) {
+  if (id == nil) {
+    id = newId();
+  }
+  if (options == nil) {
+    options = {};
+  }
+  let ttl = 8;
+  if (has(options, "ttl")) {
+    ttl = options.ttl;
+  }
+  let seenLimit = 4096;
+  if (has(options, "seenLimit")) {
+    seenLimit = options.seenLimit;
+  }
+  return {
+    id: id,
+    protocol: PROTOCOL,
+    peers: {},
+    seen: {},
+    seenOrder: [],
+    seenLimit: seenLimit,
+    handlers: {},
+    ttl: ttl,
+    sent: 0,
+    received: 0,
+    dropped: 0
+  };
+}
+
+function nodeId(node) {
+  return node.id;
+}
+
+function addPeer(node, entry) {
+  node.peers[entry.id] = entry;
+  return entry;
+}
+
+function removePeer(node, id) {
+  if (has(node.peers, id)) {
+    delete(node.peers, id);
+    return true;
+  }
+  return false;
+}
+
+function peerById(node, id) {
+  if (has(node.peers, id)) {
+    return node.peers[id];
+  }
+  return nil;
+}
+
+function peerList(node) {
+  return values(node.peers);
+}
+
+function peerCount(node) {
+  return len(keys(node.peers));
+}
+
+// ------------------------------- Messages ----------------------------------
+
+// Builds an outgoing envelope. `to` may be nil for gossip.
+function message(node, kind, payload, to) {
+  return {
+    id: newId(),
+    type: kind,
+    from: node.id,
+    to: to,
+    payload: payload,
+    ttl: node.ttl,
+    hops: 0
+  };
+}
+
+function encode(envelope) {
+  return json.stringify(envelope);
+}
+
+// Parses a frame; returns nil instead of raising on malformed JSON.
+function decode(text) {
+  if (type(text) != "string") {
+    return nil;
+  }
+  let result = json.parseSafe(text);
+  if (not result.ok) {
+    return nil;
+  }
+  return result.value;
+}
+
+// ------------------------------ Dispatching --------------------------------
+
+function on(node, kind, handler) {
+  node.handlers[kind] = handler;
+  return handler;
+}
+
+function off(node, kind) {
+  delete(node.handlers, kind);
+}
+
+// Remembers a message id, forgetting the oldest ids past `seenLimit`.
+// Returns false when the id was already known.
+function remember(node, id) {
+  if (has(node.seen, id)) {
+    return false;
+  }
+  node.seen[id] = true;
+  push(node.seenOrder, id);
+  while (len(node.seenOrder) > node.seenLimit) {
+    let oldest = node.seenOrder[0];
+    delete(node.seen, oldest);
+    node.seenOrder = slice(node.seenOrder, 1, len(node.seenOrder));
+  }
+  return true;
+}
+
+// Processes an incoming envelope: drops duplicates and malformed frames and
+// calls the matching handler. Returns the envelope when it was accepted, nil
+// otherwise. Call `touch` yourself when the sender is known.
+function route(node, incoming) {
+  if (incoming == nil or type(incoming) != "map") {
+    node.dropped += 1;
+    return nil;
+  }
+  if (not has(incoming, "id") or not has(incoming, "type") or incoming.id == nil) {
+    node.dropped += 1;
+    return nil;
+  }
+  if (not remember(node, incoming.id)) {
+    node.dropped += 1;
+    return nil;
+  }
+  node.received += 1;
+  if (has(node.handlers, incoming.type)) {
+    node.handlers[incoming.type](incoming);
+  }
+  return incoming;
+}
+
+// -------------------------------- Gossip -----------------------------------
+
+// Picks up to `fanout` peers and returns [{peer, message}] deliveries for
+// `envelope`. The originator is never a target and a message that used its
+// `ttl` hops is no longer forwarded. Every delivery shares the same message
+// id, so receivers suppress the duplicates.
+function gossip(node, envelope, fanout) {
+  if (envelope == nil) {
+    return [];
+  }
+  if (envelope.hops >= envelope.ttl) {
+    return [];
+  }
+  let targets = peerList(node);
+  if (len(targets) == 0) {
+    return [];
+  }
+  let relays = [];
+  if (fanout >= len(targets)) {
+    relays = targets;
+  } else {
+    relays = slice(rnd.shuffle(targets), 0, fanout);
+  }
+  envelope.hops += 1;
+  let deliveries = [];
+  for target in relays {
+    if (target.id == envelope.from) {
+      continue;
+    }
+    push(deliveries, {peer: target, message: envelope});
+  }
+  node.sent += len(deliveries);
+  return deliveries;
+}
+
+// Gossips to every known peer.
+function broadcast(node, envelope) {
+  return gossip(node, envelope, peerCount(node));
+}
+
+// ------------------------------- Handshake ---------------------------------
+
+// A discovery envelope: protocol version, our address and the peers we know.
+function hello(node, address) {
+  let entries = [];
+  for entry in peerList(node) {
+    push(entries, {id: entry.id, address: entry.address});
+  }
+  return message(node, "hello", {
+    protocol: node.protocol,
+    address: address,
+    peers: entries
+  }, nil);
+}
+
+// Reads a `hello` envelope and adds the sender and the peers it listed.
+// Returns the newly added peers (empty when the envelope is not a valid
+// hello for this protocol).
+function acceptHello(node, incoming) {
+  let added = [];
+  if (incoming == nil or incoming.type != "hello") {
+    return added;
+  }
+  let payload = incoming.payload;
+  if (payload == nil or type(payload) != "map") {
+    return added;
+  }
+  if (payload.protocol != node.protocol) {
+    return added;
+  }
+  if (incoming.from != nil and incoming.from != node.id and not has(node.peers, incoming.from)) {
+    let address = nil;
+    if (has(payload, "address")) {
+      address = payload.address;
+    }
+    push(added, addPeer(node, peer(incoming.from, address, nil)));
+  }
+  if (has(payload, "peers") and type(payload.peers) == "list") {
+    for entry in payload.peers {
+      if (entry.id == nil or entry.id == node.id or has(node.peers, entry.id)) {
+        continue;
+      }
+      push(added, addPeer(node, peer(entry.id, entry.address, nil)));
+    }
+  }
+  return added;
+}
+
+// ------------------------------- Utilities ---------------------------------
+
+// Number of leading characters two ids share; higher means closer.
+function sharedPrefix(left, right) {
+  let size = min(len(left), len(right));
+  let count = 0;
+  for i in range(0, size) {
+    if (slice(left, i, i + 1) != slice(right, i, i + 1)) {
+      break;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+// The peers whose ids share the longest prefix with `target`.
+function closest(node, target, count) {
+  let remaining = peerList(node);
+  let chosen = [];
+  while (len(chosen) < count and len(remaining) > 0) {
+    let bestIndex = 0;
+    let bestScore = -1;
+    for i in range(0, len(remaining)) {
+      let score = sharedPrefix(remaining[i].id, target);
+      if (score > bestScore) {
+        bestScore = score;
+        bestIndex = i;
+      }
+    }
+    push(chosen, remaining[bestIndex]);
+    let rest = [];
+    for i in range(0, len(remaining)) {
+      if (i != bestIndex) {
+        push(rest, remaining[i]);
+      }
+    }
+    remaining = rest;
+  }
+  return chosen;
+}
+
+// Drops peers not seen within `timeout`, or with more than `maxFailures`
+// failures. Returns the removed ids.
+function prune(node, now, timeout, maxFailures) {
+  let removed = [];
+  for entry in peerList(node) {
+    if (entry.failures > maxFailures or not isAlive(entry, now, timeout)) {
+      push(removed, entry.id);
+    }
+  }
+  for id in removed {
+    removePeer(node, id);
+  }
+  return removed;
+}
+
+function stats(node) {
+  return {
+    id: node.id,
+    protocol: node.protocol,
+    peers: peerCount(node),
+    seen: len(keys(node.seen)),
+    sent: node.sent,
+    received: node.received,
+    dropped: node.dropped
+  };
+}

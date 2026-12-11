@@ -9,8 +9,9 @@
 // bytes, with nil for values the platform cannot report (Windows fills all
 // three, Linux reports rss and peak, other systems return nil).
 //
-// There is no way to cap the interpreter heap; `limit` returns an arena from
-// the arena module, a cooperative budget for the data a program tracks.
+// The runtime caps the process at 2 GB by default (`goon --max-memory
+// <size>`, 0 removes it); `limit` returns an arena from the arena module, a
+// cooperative budget for the data a program tracks.
 
 let _arena = import("arena");
 

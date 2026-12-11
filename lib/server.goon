@@ -63,6 +63,11 @@ function _mime(path) {
   return "application/octet-stream";
 }
 
+// Content type for a file path, by extension.
+function mimeType(path) {
+  return _mime(path);
+}
+
 function _value(config, key, fallback) {
   if (config != nil and has(config, key)) {
     return config[key];

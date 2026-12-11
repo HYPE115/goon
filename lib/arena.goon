@@ -10,7 +10,8 @@
 //
 // This is bookkeeping, not native memory: it enforces a byte budget for
 // whatever the program tracks (buffers, uploads, caches) and reports usage.
-// The runtime itself is garbage collected and has no heap cap.
+// The runtime itself is garbage collected; `goon --max-memory` caps the
+// process, while the arena is a cooperative budget.
 
 function create(capacity) {
   let size = int(capacity);

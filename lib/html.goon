@@ -39,23 +39,27 @@ function _renderNode(node) {
   return escape(node);
 }
 
+// Renders a node (or a nested list of nodes) to HTML.
 function render(node) {
   return _renderNode(node);
 }
 
 function _attributes(attributes) {
-  let result = "";
   if (attributes == nil) {
-    return result;
+    return "";
   }
+  let parts = [];
   for name in keys(attributes) {
     let value = attributes[name];
     if (value == nil or value == false) {
       continue;
     }
-    result += " " + name + "=\"" + escape(value) + "\"";
+    push(parts, name + "=\"" + escape(value) + "\"");
   }
-  return result;
+  if (len(parts) == 0) {
+    return "";
+  }
+  return " " + join(parts, " ");
 }
 
 function tag(name, attributes, children) {
@@ -85,15 +89,36 @@ function _append(target, value) {
 }
 
 function document(title, head, body) {
+  return documentLang(title, "en", head, body);
+}
+
+// Like document, with an explicit <html lang="...">.
+function documentLang(title, language, head, body) {
   let headContent = [voidTag("meta", {charset: "utf-8"})];
   _append(headContent, tag("title", nil, text(title)));
   _append(headContent, head);
   return "<!DOCTYPE html>\n" + render(
-    tag("html", {lang: "en"}, [
+    tag("html", {lang: language}, [
       tag("head", nil, headContent),
       tag("body", nil, body),
     ])
   ) + "\n";
+}
+
+function doctype() {
+  return raw("<!DOCTYPE html>\n");
+}
+
+// The responsive viewport meta tag.
+function viewport() {
+  return voidTag("meta", {
+    name: "viewport",
+    content: "width=device-width, initial-scale=1",
+  });
+}
+
+function icon(href) {
+  return voidTag("link", {rel: "icon", href: href});
 }
 
 function link(href, label) {
@@ -235,3 +260,83 @@ function meta(name, content) {
 function stylesheet(href) {
   return voidTag("link", {rel: "stylesheet", href: href});
 }
+
+// ------------------------------ conveniences -------------------------------
+
+// Builds a class attribute from a list of names or a {name: condition} map:
+// classes(["card", "wide"]) or classes({card: true, hidden: false}).
+function classes(values) {
+  if (values == nil) {
+    return "";
+  }
+  let parts = [];
+  if (type(values) == "map") {
+    for name in values {
+      if (values[name]) {
+        push(parts, name);
+      }
+    }
+  } else if (type(values) == "list") {
+    for item in values {
+      if (item != nil and len(str(item)) > 0) {
+        push(parts, str(item));
+      }
+    }
+  } else {
+    return str(values);
+  }
+  return join(parts, " ");
+}
+
+// Merges attribute maps, with `extra` winning: attrs({class: "a"}, {id: "x"}).
+function attrs(base, extra) {
+  let result = {};
+  if (base != nil) {
+    for key in base {
+      result[key] = base[key];
+    }
+  }
+  if (extra != nil) {
+    for key in extra {
+      result[key] = extra[key];
+    }
+  }
+  return result;
+}
+
+// Groups children without adding a wrapper element.
+function fragment(children) {
+  return children;
+}
+
+// Shorthands for the most common elements: div({class: "x"}, children).
+function div(attributes, children) { return tag("div", attributes, children); }
+function span(attributes, children) { return tag("span", attributes, children); }
+function p(attributes, children) { return tag("p", attributes, children); }
+function section(attributes, children) { return tag("section", attributes, children); }
+function header(attributes, children) { return tag("header", attributes, children); }
+function footer(attributes, children) { return tag("footer", attributes, children); }
+function main(attributes, children) { return tag("main", attributes, children); }
+function nav(attributes, children) { return tag("nav", attributes, children); }
+function article(attributes, children) { return tag("article", attributes, children); }
+function aside(attributes, children) { return tag("aside", attributes, children); }
+function h1(attributes, children) { return tag("h1", attributes, children); }
+function h2(attributes, children) { return tag("h2", attributes, children); }
+function h3(attributes, children) { return tag("h3", attributes, children); }
+function h4(attributes, children) { return tag("h4", attributes, children); }
+function h5(attributes, children) { return tag("h5", attributes, children); }
+function h6(attributes, children) { return tag("h6", attributes, children); }
+function ul(attributes, children) { return tag("ul", attributes, children); }
+function ol(attributes, children) { return tag("ol", attributes, children); }
+function li(attributes, children) { return tag("li", attributes, children); }
+function strong(attributes, children) { return tag("strong", attributes, children); }
+function em(attributes, children) { return tag("em", attributes, children); }
+function code(attributes, children) { return tag("code", attributes, children); }
+function pre(attributes, children) { return tag("pre", attributes, children); }
+function blockquote(attributes, children) { return tag("blockquote", attributes, children); }
+function label(attributes, children) { return tag("label", attributes, children); }
+function button(attributes, children) { return tag("button", attributes, children); }
+function figure(attributes, children) { return tag("figure", attributes, children); }
+function figcaption(attributes, children) { return tag("figcaption", attributes, children); }
+function br() { return voidTag("br", nil); }
+function hr() { return voidTag("hr", nil); }

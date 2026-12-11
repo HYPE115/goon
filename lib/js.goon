@@ -57,7 +57,7 @@ function fetchJson(url, handler) {
 // so call these from event handlers or keep the element muted.
 
 function media(selector) {
-  return "document.querySelector(" + jsonStringify(selector) + ")";
+  return query(selector);
 }
 
 function playMedia(selector) {
@@ -145,4 +145,161 @@ function scrollProgress(selector, handler) {
     "  var percent = max > 0 ? (el.scrollTop / max) * 100 : 0;\n" +
     "  (" + handler + ")(percent);\n" +
     "}");
+}
+
+// ------------------------------ DOM and style -----------------------------
+
+function _option(options, name, fallback) {
+  if (options == nil or not has(options, name) or options[name] == nil) {
+    return fallback;
+  }
+  return options[name];
+}
+
+// Sets several inline styles at once: style("#app", {color: "red", opacity: 0.5}).
+function style(selector, values) {
+  let lines = [];
+  for name in keys(values) {
+    push(lines, query(selector) + ".style[" + jsonStringify(name) + "] = " +
+      jsonStringify(str(values[name])) + ";");
+  }
+  return join(lines, "\n");
+}
+
+function addClass(selector, name) {
+  return query(selector) + ".classList.add(" + jsonStringify(name) + ");";
+}
+
+function removeClass(selector, name) {
+  return query(selector) + ".classList.remove(" + jsonStringify(name) + ");";
+}
+
+// Toggles a class; force (true/false/nil) optionally pins the result.
+function toggleClass(selector, name, force) {
+  if (force == nil) {
+    return query(selector) + ".classList.toggle(" + jsonStringify(name) + ");";
+  }
+  return query(selector) + ".classList.toggle(" + jsonStringify(name) + ", " +
+    str(force == true) + ");";
+}
+
+function show(selector) {
+  return query(selector) + ".style.display = \"\";";
+}
+
+function hide(selector) {
+  return query(selector) + ".style.display = \"none\";";
+}
+
+// Plays a Web Animations keyframe sequence:
+//   animate("#card", [{opacity: 0}, {opacity: 1}], {duration: 300})
+function animate(selector, frames, options) {
+  return query(selector) + ".animate(" + jsonStringify(frames) + ", " +
+    jsonStringify(options) + ");";
+}
+
+// Adds `name` to every element matching `selector` when it scrolls into view.
+// Options: threshold (0.15), once (true), rootMargin ("0px").
+function reveal(selector, name, options) {
+  let threshold = _option(options, "threshold", 0.15);
+  let once = _option(options, "once", true);
+  let rootMargin = _option(options, "rootMargin", "0px");
+  let body = "    if (entry.isIntersecting) {\n" +
+    "      entry.target.classList.add(" + jsonStringify(name) + ");\n";
+  if (once) {
+    body += "      observer.unobserve(entry.target);\n";
+  }
+  body += "    }\n";
+  return "var observer = new IntersectionObserver(function(entries) {\n" +
+    "  entries.forEach(function(entry) {\n" +
+    body +
+    "  });\n" +
+    "}, {threshold: " + str(threshold) + ", rootMargin: " + jsonStringify(rootMargin) + "});\n" +
+    queryAll(selector) + ".forEach(function(el) { observer.observe(el); });";
+}
+
+// A debounced handler: the wrapped function runs once the events stop.
+function debounce(handler, milliseconds) {
+  return "function() { var t = this, a = arguments;\n" +
+    "  clearTimeout(t._goonDebounce);\n" +
+    "  t._goonDebounce = setTimeout(function() { (" + handler + ").apply(t, a); }, " +
+    str(milliseconds) + ");\n" +
+    "}";
+}
+
+// A throttled handler: runs at most once per interval.
+function throttle(handler, milliseconds) {
+  return "function() { var t = this, a = arguments;\n" +
+    "  if (t._goonThrottled) { return; }\n" +
+    "  t._goonThrottled = true;\n" +
+    "  (" + handler + ").apply(t, a);\n" +
+    "  setTimeout(function() { t._goonThrottled = false; }, " + str(milliseconds) + ");\n" +
+    "}";
+}
+
+function onClick(selector, handler) {
+  return on(selector, "click", handler);
+}
+
+// Copies text to the clipboard (needs a secure context or a user gesture).
+function copyText(value) {
+  return "navigator.clipboard.writeText(" + jsonStringify(value) + ");";
+}
+
+// localStorage helpers.
+function store(key, value) {
+  return "localStorage.setItem(" + jsonStringify(key) + ", " +
+    jsonStringify(str(value)) + ");";
+}
+
+function load(key) {
+  return "localStorage.getItem(" + jsonStringify(key) + ");";
+}
+
+function forget(key) {
+  return "localStorage.removeItem(" + jsonStringify(key) + ");";
+}
+
+// Fetch plain text from `url` and pass it to `handler` (a JS function source).
+function fetchText(url, handler) {
+  return "fetch(" + jsonStringify(url) + ")\n" +
+    "  .then(function(response) { return response.text(); })\n" +
+    "  .then(" + handler + ");";
+}
+
+// Attaches a handler to every element matching `selector`.
+function onAll(selector, event, handler) {
+  return queryAll(selector) + ".forEach(function(el) { el.addEventListener(" +
+    jsonStringify(event) + ", " + handler + "); });";
+}
+
+// Event delegation: handles `event` on children of `parent` matching
+// `selector` (works for elements added later).
+function delegate(parent, selector, event, handler) {
+  return query(parent) + ".addEventListener(" + jsonStringify(event) +
+    ", function(event) {\n" +
+    "  var target = event.target.closest(" + jsonStringify(selector) + ");\n" +
+    "  if (target) { (" + handler + ").call(target, event); }\n" +
+    "});";
+}
+
+function setAttr(selector, name, value) {
+  return query(selector) + ".setAttribute(" + jsonStringify(name) + ", " +
+    jsonStringify(str(value)) + ");";
+}
+
+function removeElement(selector) {
+  return query(selector) + ".remove();";
+}
+
+// Toggles a class on click.
+function toggleOnClick(selector, className) {
+  return on(selector, "click", "function() { this.classList.toggle(" +
+    jsonStringify(className) + "); }");
+}
+
+// Appends raw HTML inside an element.
+function append(parent, childHtml) {
+  return query(parent) + ".insertAdjacentHTML(\"beforeend\", " +
+    jsonStringify(childHtml) + ");";
 }

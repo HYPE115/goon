@@ -1,0 +1,211 @@
+// Hardware inventory helpers on top of the native hardware() builtin.
+//
+//   let hw = import("hardware");
+//   let info = hw.info();
+//   print(info.cpu.name, info.cpu.cores);
+//   print(hw.summary());
+//
+// hardware() reports the CPU (name, vendor, architecture, cores, threads),
+// memory, GPUs, displays, keyboard/mouse, audio devices (headsets, speakers
+// and microphones, with the formats they decode or encode) and battery (nil
+// on desktops); this module turns that map into readable text and small
+// predicates. It is read-only: it inspects the machine, it never changes a
+// device.
+
+function info() {
+  return hardware();
+}
+
+// Human-readable byte size: 512 B, 1 KiB, 1.5 MiB, 2 GiB.
+function formatBytes(value) {
+  let units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let size = value;
+  let unit = 0;
+  while (size >= 1024 and unit < len(units) - 1) {
+    size = size / 1024;
+    unit += 1;
+  }
+  if (unit == 0) {
+    return str(round(size)) + " " + units[unit];
+  }
+  return str(round(size * 10) / 10) + " " + units[unit];
+}
+
+function _join(values, separator) {
+  let text = "";
+  for i in range(0, len(values)) {
+    if (i > 0) {
+      text += separator;
+    }
+    text += str(values[i]);
+  }
+  return text;
+}
+
+// The display at (0, 0), or the first one, or nil.
+function primaryDisplay(info) {
+  for display in info.displays {
+    if (display.primary) {
+      return display;
+    }
+  }
+  if (len(info.displays) > 0) {
+    return info.displays[0];
+  }
+  return nil;
+}
+
+function gpuNames(info) {
+  let names = [];
+  for gpu in info.gpu {
+    push(names, gpu.name);
+  }
+  return names;
+}
+
+// True on laptops and tablets (a battery is present).
+function isPortable(info) {
+  return info.battery != nil;
+}
+
+function cpuSummary(info) {
+  let cpu = info.cpu;
+  return cpu.name + " (" + str(cpu.cores) + " cores, " + str(cpu.logical) +
+    " threads, " + cpu.architecture + ")";
+}
+
+function memorySummary(info) {
+  let memory = info.memory;
+  return formatBytes(memory.total - memory.available) + " used of " +
+    formatBytes(memory.total) + " (" + str(memory.load) + "%)";
+}
+
+function gpuSummary(info) {
+  let names = gpuNames(info);
+  if (len(names) == 0) {
+    return "none detected";
+  }
+  return _join(names, ", ");
+}
+
+function displaySummary(info) {
+  let parts = [];
+  for display in info.displays {
+    let label = str(display.width) + "x" + str(display.height);
+    if (display.refreshRate > 0) {
+      label += " @ " + str(display.refreshRate) + " Hz";
+    }
+    if (display.primary) {
+      label += " (primary)";
+    }
+    push(parts, label);
+  }
+  if (len(parts) == 0) {
+    return "none detected";
+  }
+  return _join(parts, ", ");
+}
+
+function inputSummary(info) {
+  let input = info.input;
+  let parts = [];
+  if (input.mouse) {
+    let mouse = "mouse (" + str(input.buttons) + " buttons";
+    if (input.wheel) {
+      mouse += ", wheel";
+    }
+    mouse += ")";
+    push(parts, mouse);
+  } else {
+    push(parts, "no mouse");
+  }
+  push(parts, "keyboard type " + str(input.keyboardType));
+  push(parts, str(input.monitors) + " monitor(s)");
+  return _join(parts, ", ");
+}
+
+// Playback devices (headsets and speakers). Each one decodes audio.
+function speakers(info) {
+  return info.audio.output;
+}
+
+// Capture devices (microphones and headset mics). Each one encodes audio.
+function microphones(info) {
+  return info.audio.input;
+}
+
+function hasMicrophone(info) {
+  return len(info.audio.input) > 0;
+}
+
+function hasHeadset(info) {
+  for device in info.audio.output {
+    if (device.kind == "headset") {
+      return true;
+    }
+  }
+  for device in info.audio.input {
+    if (device.kind == "headset") {
+      return true;
+    }
+  }
+  return false;
+}
+
+// A device plus its channel count and one supported format, or "none".
+function _audioDevice(devices) {
+  if (len(devices) == 0) {
+    return "none";
+  }
+  let device = devices[0];
+  let label = device.name;
+  if (device.channels > 0) {
+    label += " (" + str(device.channels) + "ch";
+    if (len(device.formats) > 0) {
+      label += ", " + device.formats[0];
+    }
+    label += ")";
+  }
+  if (len(devices) > 1) {
+    label += " +" + str(len(devices) - 1);
+  }
+  return label;
+}
+
+function audioSummary(info) {
+  return "out " + _audioDevice(info.audio.output) + " / in " +
+    _audioDevice(info.audio.input);
+}
+
+function batterySummary(info) {
+  if (info.battery == nil) {
+    return "no battery (desktop)";
+  }
+  let battery = info.battery;
+  let level = "unknown";
+  if (battery.percent >= 0) {
+    level = str(battery.percent) + "%";
+  }
+  let state = "discharging";
+  if (battery.charging) {
+    state = "charging";
+  } else if (battery.ac) {
+    state = "plugged in";
+  }
+  return level + " (" + state + ")";
+}
+
+// A multi-line report of the whole machine.
+function summary() {
+  let info = info();
+  let lines = [
+    "CPU:    " + cpuSummary(info),
+    "Memory: " + memorySummary(info),
+    "GPU:    " + gpuSummary(info),
+    "Screen: " + displaySummary(info),
+    "Input:  " + inputSummary(info),
+    "Audio:  " + audioSummary(info),
+    "Power:  " + batterySummary(info)
+  ];
+  return _join(lines, "\n");
+}

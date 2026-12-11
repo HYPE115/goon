@@ -10,18 +10,22 @@
 //   db.save(database);
 //
 // Supported statements: CREATE TABLE [IF NOT EXISTS], DROP TABLE [IF EXISTS],
-// INSERT INTO ... VALUES, SELECT [DISTINCT] with WHERE, ORDER BY, LIMIT/OFFSET,
-// UPDATE ... SET ... WHERE and DELETE FROM ... WHERE.
+// INSERT INTO ... VALUES, SELECT [DISTINCT] with WHERE, GROUP BY, HAVING,
+// ORDER BY, LIMIT/OFFSET, UPDATE ... SET ... WHERE, DELETE FROM ... WHERE and
+// BEGIN/COMMIT/ROLLBACK transactions.
 //
-// WHERE accepts =, ==, !=, <>, <, <=, >, >=, AND, OR, NOT, IS [NOT] NULL,
-// [NOT] LIKE (% and _, case-insensitive) and [NOT] IN (...), with parentheses.
-// SELECT items can be *, columns with aliases, and the aggregates COUNT, SUM,
-// AVG, MIN and MAX (without GROUP BY: the whole result is one row).
+// Expressions accept =, ==, !=, <>, <, <=, >, >=, AND, OR, NOT, IS [NOT] NULL,
+// [NOT] LIKE (% and _, case-insensitive), [NOT] IN (...), arithmetic (+ - * / %)
+// and parentheses. SELECT items can be *, columns with aliases, aggregates
+// COUNT/SUM/AVG/MIN/MAX (including COUNT(DISTINCT x)) and the scalar functions
+// UPPER, LOWER, TRIM, LENGTH, ABS, ROUND, TYPEOF, COALESCE, IFNULL, NULLIF,
+// SUBSTR and REPLACE.
 //
-// This is not SQLite: there are no JOINs, GROUP BY, subqueries, transactions
-// or type affinity. Identifiers are matched case-insensitively but keep their
-// declared spelling, and values keep the type they were given. Rows are maps,
-// NULL is nil, and the database persists as a JSON document.
+// This is not SQLite: there are no JOINs, subqueries or type affinity.
+// Identifiers are matched case-insensitively but keep their declared
+// spelling, and values keep the type they were given. Rows are maps, NULL is
+// nil, and the database persists as a JSON document (save() writes a
+// temporary file first, so an interrupted write cannot corrupt it).
 
 let _fs = import("fs");
 let _json = import("json");
@@ -190,7 +194,7 @@ function _tokenize(sql) {
       i += 2;
       continue;
     }
-    if (contains("(),;*.=<>+-/", ch)) {
+    if (contains("(),;*.=<>+-/%", ch)) {
       push(tokens, {kind: "op", value: ch});
       i += 1;
       continue;
@@ -326,8 +330,38 @@ function _parseNot(parser) {
   return _parseComparison(parser);
 }
 
+function _parseAdditive(parser) {
+  let left = _parseMultiplicative(parser);
+  while (_isOp(parser, "+") or _isOp(parser, "-")) {
+    let op = _next(parser).value;
+    left = {kind: "binary", op: op, left: left, right: _parseMultiplicative(parser)};
+  }
+  return left;
+}
+
+function _parseMultiplicative(parser) {
+  let left = _parseUnary(parser);
+  while (_isOp(parser, "*") or _isOp(parser, "/") or _isOp(parser, "%")) {
+    let op = _next(parser).value;
+    left = {kind: "binary", op: op, left: left, right: _parseUnary(parser)};
+  }
+  return left;
+}
+
+function _parseUnary(parser) {
+  if (_isOp(parser, "-")) {
+    parser.position += 1;
+    return {kind: "negate", value: _parseUnary(parser)};
+  }
+  if (_isOp(parser, "+")) {
+    parser.position += 1;
+    return _parseUnary(parser);
+  }
+  return _parsePrimary(parser);
+}
+
 function _parseComparison(parser) {
-  let left = _parsePrimary(parser);
+  let left = _parseAdditive(parser);
   let token = _peek(parser);
   if (token != nil and token.kind == "op" and contains(["=", "==", "!=", "<>", "<", "<=", ">", ">="], token.value)) {
     parser.position += 1;
@@ -335,7 +369,7 @@ function _parseComparison(parser) {
     if (op == "==") {
       op = "=";
     }
-    return {kind: "binary", op: op, left: left, right: _parsePrimary(parser)};
+    return {kind: "binary", op: op, left: left, right: _parseAdditive(parser)};
   }
   if (_matchWord(parser, "is")) {
     let negated = _matchWord(parser, "not");
@@ -409,14 +443,19 @@ function _parsePrimary(parser) {
     }
     parser.position += 1;
     if (_matchOp(parser, "(")) {
-      let argument = nil;
+      let arguments = [];
+      let distinct = false;
       if (_matchOp(parser, "*")) {
-        argument = "star";
-      } else {
-        argument = _parseExpr(parser);
+        arguments = "star";
+      } else if (not _isOp(parser, ")")) {
+        distinct = _matchWord(parser, "distinct");
+        push(arguments, _parseExpr(parser));
+        while (_matchOp(parser, ",")) {
+          push(arguments, _parseExpr(parser));
+        }
       }
       _expectOp(parser, ")");
-      return {kind: "call", name: word, argument: argument};
+      return {kind: "call", name: word, arguments: arguments, distinct: distinct};
     }
     let name = token.value;
     while (_matchOp(parser, ".")) {
@@ -447,6 +486,21 @@ function _parseStatement(parser) {
   }
   if (_isWord(parser, "delete")) {
     return _parseDelete(parser);
+  }
+  if (_isWord(parser, "begin")) {
+    parser.position += 1;
+    _matchWord(parser, "transaction");
+    return {kind: "begin"};
+  }
+  if (_isWord(parser, "commit")) {
+    parser.position += 1;
+    _matchWord(parser, "transaction");
+    return {kind: "commit"};
+  }
+  if (_isWord(parser, "rollback")) {
+    parser.position += 1;
+    _matchWord(parser, "transaction");
+    return {kind: "rollback"};
   }
   _fail(parser, "expected a statement");
 }
@@ -667,6 +721,18 @@ function _parseSelect(parser) {
   if (_matchWord(parser, "where")) {
     where = _parseExpr(parser);
   }
+  let groupBy = [];
+  if (_matchWord(parser, "group")) {
+    _expectWord(parser, "by");
+    push(groupBy, _parseExpr(parser));
+    while (_matchOp(parser, ",")) {
+      push(groupBy, _parseExpr(parser));
+    }
+  }
+  let having = nil;
+  if (_matchWord(parser, "having")) {
+    having = _parseExpr(parser);
+  }
   let order = [];
   if (_matchWord(parser, "order")) {
     _expectWord(parser, "by");
@@ -691,6 +757,8 @@ function _parseSelect(parser) {
     items: items,
     table: table,
     where: where,
+    groupBy: groupBy,
+    having: having,
     order: order,
     limit: limit,
     offset: offset,
@@ -940,6 +1008,25 @@ function _eval(node, row) {
     if (op == "or") {
       return _sqlOr(left, right);
     }
+    if (op == "+" or op == "-" or op == "*" or op == "/" or op == "%") {
+      if (left == nil or right == nil) {
+        return nil;
+      }
+      if (op == "+" and type(left) == "string" and type(right) == "string") {
+        return left + right;
+      }
+      if (type(left) != "number" or type(right) != "number") {
+        error("db: arithmetic needs numbers (got " + type(left) + " and " + type(right) + ")");
+      }
+      if (op == "+") { return left + right; }
+      if (op == "-") { return left - right; }
+      if (op == "*") { return left * right; }
+      if (right == 0) {
+        error("db: division by zero");
+      }
+      if (op == "/") { return left / right; }
+      return left % right;
+    }
     if (left == nil or right == nil) {
       return nil;
     }
@@ -965,9 +1052,101 @@ function _eval(node, row) {
     error("db: unknown operator '" + op + "'");
   }
   if (node.kind == "call") {
-    error("db: aggregate '" + node.name + "' is only allowed in SELECT items");
+    return _scalar(node, row);
   }
   error("db: cannot evaluate expression");
+}
+
+function _aggregateName(name) {
+  return contains(["count", "sum", "avg", "min", "max"], lower(name));
+}
+
+// Scalar SQL functions, evaluated per row. Aggregates are rejected here: they
+// are computed by _aggregateValue over the whole group.
+function _scalar(call, row) {
+  let name = lower(call.name);
+  if (_aggregateName(name)) {
+    error("db: aggregate '" + name + "' is only allowed in SELECT items");
+  }
+  if (call.arguments == "star") {
+    error("db: * is only allowed in COUNT(*)");
+  }
+  let values = [];
+  for argument in call.arguments {
+    push(values, _eval(argument, row));
+  }
+  let arity = len(values);
+
+  if (name == "typeof") {
+    if (arity != 1) { error("db: TYPEOF expects 1 argument"); }
+    return type(values[0]);
+  }
+  if (name == "coalesce") {
+    for value in values {
+      if (value != nil) {
+        return value;
+      }
+    }
+    return nil;
+  }
+  if (name == "ifnull") {
+    if (arity != 2) { error("db: IFNULL expects 2 arguments"); }
+    if (values[0] != nil) { return values[0]; }
+    return values[1];
+  }
+  if (name == "nullif") {
+    if (arity != 2) { error("db: NULLIF expects 2 arguments"); }
+    if (values[0] != nil and values[1] != nil and _compareValues(values[0], values[1]) == 0) {
+      return nil;
+    }
+    return values[0];
+  }
+  if (name == "substr" or name == "substring") {
+    if (arity < 2 or arity > 3) { error("db: SUBSTR expects 2 or 3 arguments"); }
+    if (values[0] == nil) { return nil; }
+    let text = str(values[0]);
+    let start = int(values[1]) - 1;
+    if (start < 0) { start = 0; }
+    let stop = len(text);
+    if (arity == 3 and values[2] != nil) {
+      stop = start + int(values[2]);
+    }
+    if (stop > len(text)) { stop = len(text); }
+    if (start > stop) { return ""; }
+    return slice(text, start, stop);
+  }
+  if (name == "replace") {
+    if (arity != 3) { error("db: REPLACE expects 3 arguments"); }
+    if (values[0] == nil) { return nil; }
+    return replace(str(values[0]), str(values[1]), str(values[2]));
+  }
+
+  if (name != "upper" and name != "lower" and name != "trim" and
+      name != "length" and name != "abs" and name != "round") {
+    error("db: unknown function '" + call.name + "'");
+  }
+  if (arity != 1 and arity != 2) {
+    error("db: " + upper(name) + " expects 1 or 2 arguments");
+  }
+  let value = values[0];
+  if (value == nil) {
+    return nil;
+  }
+  if (name == "upper") { return upper(str(value)); }
+  if (name == "lower") { return lower(str(value)); }
+  if (name == "trim") { return trim(str(value)); }
+  if (name == "length") {
+    if (type(value) == "list" or type(value) == "map") {
+      return len(value);
+    }
+    return len(str(value));
+  }
+  if (name == "abs") { return abs(value); }
+  if (arity == 2) {
+    let factor = pow(10, values[1]);
+    return round(value * factor) / factor;
+  }
+  return round(value);
 }
 
 // ------------------------------- execution --------------------------------
@@ -1119,9 +1298,54 @@ function _isAggregate(item) {
     contains(["count", "sum", "avg", "min", "max"], lower(item.expr.name));
 }
 
+// True when an expression contains an aggregate call at any depth, so
+// SELECT SUM(x) / COUNT(*) also takes the grouped path.
+function _containsAggregate(node) {
+  if (node == nil) {
+    return false;
+  }
+  if (node.kind == "call" and _aggregateName(node.name)) {
+    return true;
+  }
+  if (node.kind == "binary") {
+    return _containsAggregate(node.left) or _containsAggregate(node.right);
+  }
+  if (node.kind == "not" or node.kind == "negate") {
+    return _containsAggregate(node.value);
+  }
+  if (node.kind == "isNull") {
+    return _containsAggregate(node.value);
+  }
+  if (node.kind == "like") {
+    return _containsAggregate(node.value) or _containsAggregate(node.pattern);
+  }
+  if (node.kind == "in") {
+    if (_containsAggregate(node.value)) {
+      return true;
+    }
+    for item in node.items {
+      if (_containsAggregate(item)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (node.kind == "call") {
+    if (node.arguments == "star") {
+      return false;
+    }
+    for argument in node.arguments {
+      if (_containsAggregate(argument)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function _hasAggregates(items) {
   for item in items {
-    if (_isAggregate(item)) {
+    if (_isAggregate(item) or (not item.star and _containsAggregate(item.expr))) {
       return true;
     }
   }
@@ -1130,24 +1354,50 @@ function _hasAggregates(items) {
 
 function _aggregateValue(call, rows) {
   let name = lower(call.name);
-  if (name == "count") {
-    if (call.argument == "star") {
-      return len(rows);
+  if (call.arguments == "star") {
+    if (name != "count") {
+      error("db: * is only allowed in COUNT(*)");
     }
+    return len(rows);
+  }
+  if (len(call.arguments) != 1) {
+    error("db: " + upper(name) + " expects exactly one argument");
+  }
+  let argument = call.arguments[0];
+  if (name == "count") {
     let count = 0;
+    let seen = {};
     for row in rows {
-      if (_eval(call.argument, row) != nil) {
-        count += 1;
+      let value = _eval(argument, row);
+      if (value == nil) {
+        continue;
       }
+      if (call.distinct) {
+        let key = _json.stringify(value);
+        if (has(seen, key)) {
+          continue;
+        }
+        seen[key] = true;
+      }
+      count += 1;
     }
     return count;
   }
   let values = [];
+  let seen = {};
   for row in rows {
-    let value = _eval(call.argument, row);
-    if (value != nil) {
-      push(values, value);
+    let value = _eval(argument, row);
+    if (value == nil) {
+      continue;
     }
+    if (call.distinct) {
+      let key = _json.stringify(value);
+      if (has(seen, key)) {
+        continue;
+      }
+      seen[key] = true;
+    }
+    push(values, value);
   }
   if (len(values) == 0) {
     return nil;
@@ -1202,23 +1452,69 @@ function _project(table, row, items) {
   return output;
 }
 
-function _aggregateRow(table, rows, items) {
-  let first = {};
-  if (len(rows) > 0) {
-    first = rows[0];
+// Replaces aggregate calls inside an expression with their computed values,
+// so HAVING and mixed items such as SUM(x) / COUNT(*) work.
+function _materialize(node, rows) {
+  if (node == nil) {
+    return nil;
   }
-  let output = {};
-  for item in items {
-    if (item.star) {
-      error("db: * cannot be combined with aggregates");
+  if (node.kind == "call" and _aggregateName(node.name)) {
+    return {kind: "literal", value: _aggregateValue(node, rows)};
+  }
+  if (node.kind == "binary") {
+    return {
+      kind: "binary",
+      op: node.op,
+      left: _materialize(node.left, rows),
+      right: _materialize(node.right, rows)
+    };
+  }
+  if (node.kind == "not") {
+    return {kind: "not", value: _materialize(node.value, rows)};
+  }
+  if (node.kind == "negate") {
+    return {kind: "negate", value: _materialize(node.value, rows)};
+  }
+  if (node.kind == "isNull") {
+    return {kind: "isNull", value: _materialize(node.value, rows), negated: node.negated};
+  }
+  if (node.kind == "like") {
+    return {
+      kind: "like",
+      value: _materialize(node.value, rows),
+      pattern: _materialize(node.pattern, rows),
+      negated: node.negated
+    };
+  }
+  if (node.kind == "in") {
+    let items = [];
+    for item in node.items {
+      push(items, _materialize(item, rows));
     }
-    if (_isAggregate(item)) {
-      output[_itemName(item)] = _aggregateValue(item.expr, rows);
+    return {
+      kind: "in",
+      value: _materialize(node.value, rows),
+      items: items,
+      negated: node.negated
+    };
+  }
+  if (node.kind == "call") {
+    let arguments = [];
+    if (node.arguments == "star") {
+      arguments = "star";
     } else {
-      output[_itemName(item)] = _eval(item.expr, first);
+      for argument in node.arguments {
+        push(arguments, _materialize(argument, rows));
+      }
     }
+    return {
+      kind: "call",
+      name: node.name,
+      arguments: arguments,
+      distinct: node.distinct
+    };
   }
-  return output;
+  return node;
 }
 
 function _orderValue(pair, term) {
@@ -1237,7 +1533,7 @@ function _orderValue(pair, term) {
       return pair.output[key];
     }
   }
-  return _eval(expr, pair.source);
+  return _eval(_materialize(expr, pair.rows), pair.source);
 }
 
 function _comparePairs(left, right, terms) {
@@ -1283,15 +1579,60 @@ function _executeSelect(database, statement) {
     }
   }
   let pairs = [];
-  if (_hasAggregates(statement.items)) {
-    let first = {};
-    if (len(source) > 0) {
-      first = source[0];
-    }
-    push(pairs, {source: first, output: _aggregateRow(table, source, statement.items)});
-  } else {
+  let grouped = len(statement.groupBy) > 0 or statement.having != nil or
+    _hasAggregates(statement.items);
+  if (not grouped) {
     for row in source {
-      push(pairs, {source: row, output: _project(table, row, statement.items)});
+      push(pairs, {
+        source: row,
+        rows: [row],
+        output: _project(table, row, statement.items)
+      });
+    }
+  } else {
+    // Bucket the rows by the GROUP BY key, keeping first-seen order.
+    let groups = [];
+    if (len(statement.groupBy) == 0) {
+      push(groups, {rows: source});
+    } else {
+      let byKey = {};
+      for row in source {
+        let keyValues = [];
+        for expr in statement.groupBy {
+          push(keyValues, _eval(expr, row));
+        }
+        let key = _json.stringify(keyValues);
+        if (has(byKey, key)) {
+          push(byKey[key].rows, row);
+        } else {
+          let group = {key: keyValues, rows: [row]};
+          byKey[key] = group;
+          push(groups, group);
+        }
+      }
+    }
+    for group in groups {
+      let first = {};
+      if (len(group.rows) > 0) {
+        first = group.rows[0];
+      }
+      let output = {};
+      for item in statement.items {
+        if (item.star) {
+          for column in table.columns {
+            output[column.name] = _rowValue(first, column.name);
+          }
+        } else {
+          output[_itemName(item)] = _eval(_materialize(item.expr, group.rows), first);
+        }
+      }
+      if (statement.having != nil) {
+        let keep = _eval(_materialize(statement.having, group.rows), first);
+        if (not _truth(keep)) {
+          continue;
+        }
+      }
+      push(pairs, {source: first, rows: group.rows, output: output});
     }
   }
   if (len(statement.order) > 0) {
@@ -1328,6 +1669,28 @@ function _executeSelect(database, statement) {
 }
 
 function _execute(database, statement) {
+  if (statement.kind == "begin") {
+    if (database.snapshot != nil) {
+      error("db: a transaction is already open");
+    }
+    database.snapshot = _json.parse(_json.stringify(database.tables));
+    return {changes: 0, rows: nil};
+  }
+  if (statement.kind == "commit") {
+    if (database.snapshot == nil) {
+      error("db: no transaction is open");
+    }
+    database.snapshot = nil;
+    return {changes: 0, rows: nil};
+  }
+  if (statement.kind == "rollback") {
+    if (database.snapshot == nil) {
+      error("db: no transaction is open");
+    }
+    database.tables = database.snapshot;
+    database.snapshot = nil;
+    return {changes: 0, rows: nil};
+  }
   if (statement.kind == "create") {
     return _executeCreate(database, statement);
   }
@@ -1384,7 +1747,7 @@ function _run(database, sql) {
 
 // Opens a JSON-backed database, or an empty one when the file is missing.
 function open(path) {
-  let database = {path: path, tables: {}};
+  let database = {path: path, tables: {}, snapshot: nil};
   if (path != nil and _fs.exists(path)) {
     let text = _fs.read(path);
     if (len(trim(text)) > 0) {
@@ -1403,14 +1766,22 @@ function open(path) {
 }
 
 function memory() {
-  return {path: nil, tables: {}};
+  return {path: nil, tables: {}, snapshot: nil};
 }
 
+// Writes to a temporary file and renames it over the database, so a crash
+// during the write cannot leave a half-written database behind.
 function save(database) {
   if (database.path == nil) {
     error("db: this database has no path; use open(\"file.json\") to persist it");
   }
-  _fs.write(database.path, jsonStringify({version: 1, tables: database.tables}, true));
+  let text = jsonStringify({version: 1, tables: database.tables}, true);
+  let temporary = database.path + ".tmp";
+  _fs.write(temporary, text);
+  if (_fs.exists(database.path)) {
+    _fs.remove(database.path);
+  }
+  _fs.move(temporary, database.path);
   return database.path;
 }
 

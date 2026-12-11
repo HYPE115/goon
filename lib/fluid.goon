@@ -1,0 +1,359 @@
+// Grid-based incompressible fluid ("stable fluids"), assembled from the
+// `grid`, `fields`, `solver` and `fieldview` libraries.
+//
+// This is the 2D Eulerian Navier-Stokes method behind most real-time smoke /
+// ink simulators: semi-Lagrangian advection, Jacobi pressure projection,
+// buoyancy and dye transport. The heavy lifting lives in the building blocks;
+// this module only wires them together.
+//
+//   let f = import("fluid");
+//   let sim = f.smoke(96, 96, {});         // grid resolution
+//   f.splat(sim, 48, 70, 0, -40, {color: f.color(200, 240, 74), radius: 6});
+//   f.step(sim);                            // advance one frame
+//   f.renderBmp("fluid.bmp", sim, 768, 768, {});
+//
+// Or run it live with mouse interaction:
+//
+//   f.show(sim, {title: "Fluid", width: 640, height: 640, auto: true});
+//
+// Velocity is in cells per second and stored with y pointing down, so upward
+// buoyancy is negative v. Walls are no-slip on every border.
+
+let grid = import("grid");
+let fields = import("fields");
+let solver = import("solver");
+let view = import("fieldview");
+
+let _FLUID_BACKGROUND = [8, 10, 14];
+
+// ------------------------------- options ----------------------------------
+
+function _option(options, name, fallback) {
+  if (options == nil) { return fallback; }
+  if (not has(options, name)) { return fallback; }
+  if (options[name] == nil) { return fallback; }
+  return options[name];
+}
+
+function _rgb(value, fallback) {
+  if (value == nil) { return fallback; }
+  if (type(value) == "list") {
+    if (len(value) < 3) { return fallback; }
+    return [clamp(value[0], 0, 255), clamp(value[1], 0, 255),
+      clamp(value[2], 0, 255)];
+  }
+  if (type(value) == "string") {
+    if (len(value) == 7 and slice(value, 0, 1) == "#") {
+      return [
+        _hex(value, 1),
+        _hex(value, 3),
+        _hex(value, 5),
+      ];
+    }
+  }
+  return fallback;
+}
+
+function _hex(value, index) {
+  return _hexDigit(slice(value, index, index + 1)) * 16 +
+    _hexDigit(slice(value, index + 1, index + 2));
+}
+
+function _hexDigit(ch) {
+  let index = indexOf("0123456789abcdef", lower(ch));
+  if (index < 0) { return 0; }
+  return index;
+}
+
+// Public helper: a [r, g, b] color, matching the 3d module.
+function color(r, g, b) {
+  return [int(clamp(r, 0, 255)), int(clamp(g, 0, 255)),
+    int(clamp(b, 0, 255))];
+}
+
+function _background(options) {
+  let rgb = _rgb(_option(options, "background", _FLUID_BACKGROUND),
+    _FLUID_BACKGROUND);
+  return [int(rgb[0]), int(rgb[1]), int(rgb[2])];
+}
+
+// ------------------------------- builder ----------------------------------
+
+// Creates a smoke/ink simulation. Recognised options:
+//   dt, viscosity, dyeDissipation, velocityDissipation, buoyancy, gravity,
+//   iterations, splatRadius.
+function smoke(width, height, options) {
+  if (width < 8 or height < 8) {
+    error("fluid: the grid must be at least 8x8");
+  }
+  return {
+    width: width,
+    height: height,
+    dt: _option(options, "dt", 0.12),
+    viscosity: _option(options, "viscosity", 0.0),
+    dyeDissipation: _option(options, "dyeDissipation", 0.06),
+    velocityDissipation: _option(options, "velocityDissipation", 0.02),
+    buoyancy: _option(options, "buoyancy", 3.0),
+    gravity: _option(options, "gravity", 0.0),
+    iterations: int(_option(options, "iterations", 8)),
+    splatRadius: _option(options, "splatRadius", 5),
+    u: grid.create(width, height, 0),
+    v: grid.create(width, height, 0),
+    dr: grid.create(width, height, 0),
+    dg: grid.create(width, height, 0),
+    db: grid.create(width, height, 0),
+    p: grid.create(width, height, 0),
+    div: grid.create(width, height, 0),
+  };
+}
+
+// Clears velocity and dye, keeping the parameters.
+function reset(sim) {
+  grid.clear(sim.u);
+  grid.clear(sim.v);
+  grid.clear(sim.dr);
+  grid.clear(sim.dg);
+  grid.clear(sim.db);
+  return sim;
+}
+
+// ------------------------------- physics ----------------------------------
+
+// Advances the simulation by one time step (sim.dt seconds).
+function step(sim) {
+  let size = sim.u.size;
+  let dt = sim.dt;
+
+  // Buoyancy: hot dye pushes the vertical velocity upward (negative v).
+  let ud = sim.u.data;
+  let vd = sim.v.data;
+  let dr = sim.dr.data;
+  let dg = sim.dg.data;
+  let db = sim.db.data;
+  for i in range(0, size) {
+    let density = (dr[i] + dg[i] + db[i]) / 3;
+    vd[i] += dt * (sim.gravity - sim.buoyancy * density);
+  }
+  fields.boundary(sim.v, 2);
+
+  // Advect the velocity by itself, then restore the no-slip walls. advect
+  // returns a fresh grid, so reading the old fields while writing is safe.
+  let u0 = sim.u;
+  let v0 = sim.v;
+  sim.u = fields.advect(u0, u0, v0, dt);
+  sim.v = fields.advect(v0, u0, v0, dt);
+  fields.boundary(sim.u, 1);
+  fields.boundary(sim.v, 2);
+
+  if (sim.viscosity > 0) {
+    let amount = dt * sim.viscosity * sim.width * sim.height;
+    solver.diffuse(sim.u, amount, sim.iterations);
+    solver.diffuse(sim.v, amount, sim.iterations);
+  }
+
+  // Make the velocity divergence-free.
+  solver.projectInto(sim.u, sim.v, sim.p, sim.div, sim.iterations);
+
+  // Advect the dye with the corrected velocity.
+  sim.dr = fields.advect(sim.dr, sim.u, sim.v, dt);
+  sim.dg = fields.advect(sim.dg, sim.u, sim.v, dt);
+  sim.db = fields.advect(sim.db, sim.u, sim.v, dt);
+
+  // Dissipation.
+  let factor = 1 - dt * sim.dyeDissipation;
+  if (factor < 0) { factor = 0; }
+  let drag = 1 - dt * sim.velocityDissipation;
+  if (drag < 0) { drag = 0; }
+  ud = sim.u.data;
+  vd = sim.v.data;
+  dr = sim.dr.data;
+  dg = sim.dg.data;
+  db = sim.db.data;
+  for i in range(0, size) {
+    dr[i] *= factor;
+    dg[i] *= factor;
+    db[i] *= factor;
+    ud[i] *= drag;
+    vd[i] *= drag;
+  }
+  return sim;
+}
+
+// Adds velocity and dye in a disc, with a smooth falloff. `x`/`y` are in grid
+// coordinates; `fx`/`fy` are a velocity impulse in cells per second; `radius`
+// is in cells.
+function splat(sim, x, y, fx, fy, options) {
+  let radius = _option(options, "radius", sim.splatRadius);
+  let rgb = _rgb(_option(options, "color", [200, 240, 74]), [200, 240, 74]);
+  let strength = _option(options, "strength", 1.0);
+  let r = int(radius);
+  let r2 = radius * radius;
+  let cx = int(x);
+  let cy = int(y);
+  let width = sim.width;
+  let height = sim.height;
+  let ud = sim.u.data;
+  let vd = sim.v.data;
+  let dr = sim.dr.data;
+  let dg = sim.dg.data;
+  let db = sim.db.data;
+  for dy in range(-r, r + 1) {
+    for dx in range(-r, r + 1) {
+      let distance2 = dx * dx + dy * dy;
+      if (distance2 > r2) { continue; }
+      let px = cx + dx;
+      let py = cy + dy;
+      if (px < 1 or py < 1 or px > width - 2 or py > height - 2) { continue; }
+      let i = px + py * width;
+      let falloff = 1 - distance2 / r2;
+      ud[i] += fx * falloff;
+      vd[i] += fy * falloff;
+      dr[i] += (rgb[0] / 255) * falloff * strength;
+      dg[i] += (rgb[1] / 255) * falloff * strength;
+      db[i] += (rgb[2] / 255) * falloff * strength;
+      if (dr[i] > 1.5) { dr[i] = 1.5; }
+      if (dg[i] > 1.5) { dg[i] = 1.5; }
+      if (db[i] > 1.5) { db[i] = 1.5; }
+    }
+  }
+  fields.boundary(sim.u, 1);
+  fields.boundary(sim.v, 2);
+  return sim;
+}
+
+// Total dye, useful for quick checks.
+function totalDye(sim) {
+  return grid.total(sim.dr) + grid.total(sim.dg) + grid.total(sim.db);
+}
+
+// Largest velocity magnitude in the grid.
+function maxSpeed(sim) {
+  let best = 0;
+  let ud = sim.u.data;
+  let vd = sim.v.data;
+  for i in range(0, sim.u.size) {
+    let speed = abs(ud[i]) + abs(vd[i]);
+    if (speed > best) { best = speed; }
+  }
+  return best;
+}
+
+// ------------------------------- rendering --------------------------------
+
+function _viewOptions(options) {
+  return {
+    gain: _option(options, "gain", 1.0),
+    background: _background(options),
+    flipY: _option(options, "flipY", false),
+  };
+}
+
+// Draws the dye into an offscreen canvas created with gfxCreate.
+function renderCanvas(canvas, sim, options) {
+  view.renderChannelsCanvas(canvas, [sim.dr, sim.dg, sim.db],
+    _viewOptions(options));
+  return sim;
+}
+
+// Draws the dye into a window canvas (from uiCanvas).
+function renderUi(canvas, sim, options) {
+  view.renderChannelsUi(canvas, [sim.dr, sim.dg, sim.db],
+    _viewOptions(options));
+  return sim;
+}
+
+// Renders one frame to a .bmp (or .ppm) file without a window.
+function renderBmp(path, sim, width, height, options) {
+  let canvas = gfxCreate(width, height, _background(options));
+  renderCanvas(canvas, sim, options);
+  gfxSave(canvas, path);
+  return sim;
+}
+
+// -------------------------------- viewer ----------------------------------
+
+// Runs the simulation on a timer and paints it into a window. Drag with the
+// mouse to inject ink and momentum; Space clears the field.
+//
+// Options: title, width, height, fps, background, color, radius, strength,
+// force, steps (solver steps per frame), auto (emit a wobbling plume).
+function show(sim, options) {
+  let width = _option(options, "width", 640);
+  let height = _option(options, "height", 640);
+  let title = _option(options, "title", "GOON fluid");
+  let fps = _option(options, "fps", 60);
+  let color = _option(options, "color", [200, 240, 74]);
+  let radius = _option(options, "radius", 6);
+  let strength = _option(options, "strength", 1.2);
+  let force = _option(options, "force", 18);
+  let steps = int(_option(options, "steps", 1));
+  let auto = _option(options, "auto", false);
+  let background = _option(options, "background", _FLUID_BACKGROUND);
+
+  let renderOptions = {background: background};
+  let window = uiWindow(title, width, height);
+  let canvas = uiCanvas(window, 0, 0, width, height);
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+  let tick = 0;
+
+  let inject = function(px, py, fx, fy) {
+    let gx = px / width * sim.width;
+    let gy = py / height * sim.height;
+    splat(sim, gx, gy, fx, fy, {
+      color: color,
+      radius: radius,
+      strength: strength,
+    });
+  };
+
+  let interval = max(1, int(1000 / fps));
+  uiSetTimer(window, 1, interval);
+
+  uiRun(window, function(event) {
+    if (event.type == "timer") {
+      if (auto) {
+        // A gentle, wobbling source near the bottom keeps the plume alive.
+        let wobble = sin(tick * 0.11);
+        splat(sim, sim.width * 0.5 + wobble * sim.width * 0.12,
+          sim.height - 6, wobble * 5, -10, {
+            color: color,
+            radius: radius,
+            strength: strength,
+          });
+        tick += 1;
+      }
+      for s in range(0, steps) {
+        step(sim);
+      }
+      renderUi(canvas, sim, renderOptions);
+    } else if (event.type == "mousedown") {
+      dragging = true;
+      lastX = event.x;
+      lastY = event.y;
+      inject(event.x, event.y, 0, 0);
+    } else if (event.type == "mouseup") {
+      dragging = false;
+    } else if (event.type == "mousemove") {
+      if (dragging) {
+        let dx = event.x - lastX;
+        let dy = event.y - lastY;
+        inject(event.x, event.y, dx * force, dy * force);
+        lastX = event.x;
+        lastY = event.y;
+      }
+    } else if (event.type == "click") {
+      inject(event.x, event.y, 0, -force * 2);
+    } else if (event.type == "key") {
+      if (event.key == 32) {
+        reset(sim);
+        renderUi(canvas, sim, renderOptions);
+      }
+    }
+    return true;
+  });
+
+  uiStopTimer(window, 1);
+  return sim;
+}

@@ -1,0 +1,689 @@
+// A small software 3D engine, pure GOON on top of the canvas primitives.
+//
+// It supports vectors, triangle meshes, a perspective camera, back-to-front
+// (painter's) rendering with flat shading, and three output backends:
+//
+//   * renderUi(canvas, ...)    draws into a window canvas (uiCanvas)
+//   * renderCanvas(canvas, ...) draws into an offscreen canvas (gfxCreate)
+//   * renderBmp(path, ...)     renders straight to a .bmp file (headless)
+//
+//   let d = import("3d");
+//   let scene = d.scene([
+//     d.object(d.cube(1.6), d.vec(0, 0, 0), d.vec(0, 0, 0),
+//              d.vec(1, 1, 1), d.color(200, 240, 74)),
+//   ]);
+//   let cam = d.camera(d.vec(3, 2, 5), d.vec(0, 0, 0), d.vec(0, 1, 0),
+//                      60, 0.1, 200);
+//   d.show(scene, {title: "Cube", width: 800, height: 600, camera: cam});
+//
+// The viewer in show() orbits the camera; arrows / WASD rotate, the mouse
+// wheel zooms, and Esc or closing the window stops the loop.
+//
+// Everything is a plain map: vectors are {x, y, z}, a mesh is
+// {vertices, faces, color}, an object adds a transform, and a scene holds
+// the objects. Colors are [r, g, b] lists, "#RRGGBB" strings, or numbers.
+
+let _DEFAULT_COLOR = [200, 240, 74];
+let _BACKGROUND = [12, 14, 20];
+
+// ------------------------------- options ----------------------------------
+
+function _option(options, name, fallback) {
+  if (options == nil) { return fallback; }
+  if (not has(options, name)) { return fallback; }
+  if (options[name] == nil) { return fallback; }
+  return options[name];
+}
+
+// ------------------------------- vectors ----------------------------------
+
+function vec(x, y, z) {
+  return {x: x, y: y, z: z};
+}
+
+function add(a, b) {
+  return vec(a.x + b.x, a.y + b.y, a.z + b.z);
+}
+
+function sub(a, b) {
+  return vec(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+function mul(a, factor) {
+  return vec(a.x * factor, a.y * factor, a.z * factor);
+}
+
+function dot(a, b) {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+function cross(a, b) {
+  return vec(
+    a.y * b.z - a.z * b.y,
+    a.z * b.x - a.x * b.z,
+    a.x * b.y - a.y * b.x
+  );
+}
+
+function magnitude(a) {
+  return sqrt(dot(a, a));
+}
+
+function normalize(a) {
+  let m = magnitude(a);
+  if (m == 0) { return vec(0, 0, 0); }
+  return mul(a, 1 / m);
+}
+
+function lerp(a, b, amount) {
+  return vec(
+    a.x + (b.x - a.x) * amount,
+    a.y + (b.y - a.y) * amount,
+    a.z + (b.z - a.z) * amount
+  );
+}
+
+// Accepts a {x, y, z} map or an [x, y, z] list, for tolerant inputs.
+function _asVec(value, fallback) {
+  if (value == nil) { return fallback; }
+  if (type(value) == "list") {
+    if (len(value) < 3) { return fallback; }
+    return vec(value[0], value[1], value[2]);
+  }
+  return value;
+}
+
+// ------------------------------- colors -----------------------------------
+
+function color(r, g, b) {
+  return [
+    int(clamp(r, 0, 255)),
+    int(clamp(g, 0, 255)),
+    int(clamp(b, 0, 255)),
+  ];
+}
+
+function _parseColor(value, fallback) {
+  if (value == nil) { return fallback; }
+  if (type(value) == "list") {
+    if (len(value) < 3) { return fallback; }
+    return color(value[0], value[1], value[2]);
+  }
+  if (type(value) == "string") {
+    if (len(value) == 7 and slice(value, 0, 1) == "#") {
+      return color(_hex(value, 1), _hex(value, 3), _hex(value, 5));
+    }
+  }
+  return fallback;
+}
+
+function _hex(value, index) {
+  return _hexDigit(slice(value, index, index + 1)) * 16 +
+    _hexDigit(slice(value, index + 1, index + 2));
+}
+
+function _hexDigit(ch) {
+  let index = indexOf("0123456789abcdef", lower(ch));
+  if (index < 0) { return 0; }
+  return index;
+}
+
+function _shade(rgb, amount) {
+  let r = rgb[0] * amount;
+  let g = rgb[1] * amount;
+  let b = rgb[2] * amount;
+  if (r < 0) { r = 0; }
+  if (g < 0) { g = 0; }
+  if (b < 0) { b = 0; }
+  if (r > 255) { r = 255; }
+  if (g > 255) { g = 255; }
+  if (b > 255) { b = 255; }
+  return [int(r), int(g), int(b)];
+}
+
+// -------------------------------- meshes ----------------------------------
+
+// A mesh is a vertex list plus faces. A face is either a list of vertex
+// indices (a polygon, triangulated as a fan) or a map
+// {points: [...], color: [...]} for a per-face color.
+function mesh(vertices, faces, color) {
+  return {vertices: vertices, faces: faces, color: color};
+}
+
+function object(mesh, position, rotation, scale, color) {
+  return {
+    mesh: mesh,
+    position: position,
+    rotation: rotation,
+    scale: scale,
+    color: color,
+  };
+}
+
+// Convenience: an object at a position with identity rotation and scale.
+function place(mesh, x, y, z) {
+  return object(mesh, vec(x, y, z), vec(0, 0, 0), vec(1, 1, 1), nil);
+}
+
+function scene(objects) {
+  return {objects: objects};
+}
+
+// Axis-aligned box centered on the origin.
+function box(width, height, depth) {
+  let hx = width / 2;
+  let hy = height / 2;
+  let hz = depth / 2;
+  let vertices = [
+    vec(-hx, -hy, -hz),
+    vec(hx, -hy, -hz),
+    vec(hx, hy, -hz),
+    vec(-hx, hy, -hz),
+    vec(-hx, -hy, hz),
+    vec(hx, -hy, hz),
+    vec(hx, hy, hz),
+    vec(-hx, hy, hz),
+  ];
+  let faces = [
+    [4, 5, 6, 7],
+    [1, 0, 3, 2],
+    [5, 1, 2, 6],
+    [0, 4, 7, 3],
+    [3, 7, 6, 2],
+    [4, 0, 1, 5],
+  ];
+  return mesh(vertices, faces, nil);
+}
+
+function cube(size) {
+  return box(size, size, size);
+}
+
+// Latitude/longitude sphere. `segments` is the number of slices around the
+// poles, `rings` the number of horizontal bands.
+function sphere(radius, segments, rings) {
+  let vertices = [];
+  for r in range(0, rings + 1) {
+    let theta = PI * r / rings;
+    let st = sin(theta);
+    let ct = cos(theta);
+    for s in range(0, segments) {
+      let phi = 2 * PI * s / segments;
+      push(vertices, vec(
+        radius * st * cos(phi),
+        radius * ct,
+        radius * st * sin(phi)
+      ));
+    }
+  }
+  let faces = [];
+  for r in range(0, rings) {
+    for s in range(0, segments) {
+      let next = (s + 1) % segments;
+      let a = r * segments + s;
+      let b = r * segments + next;
+      let c = (r + 1) * segments + next;
+      let d = (r + 1) * segments + s;
+      push(faces, [a, b, c, d]);
+    }
+  }
+  return mesh(vertices, faces, nil);
+}
+
+function cylinder(radius, height, segments) {
+  let half = height / 2;
+  let vertices = [];
+  for s in range(0, segments) {
+    let angle = 2 * PI * s / segments;
+    push(vertices, vec(radius * cos(angle), half, radius * sin(angle)));
+  }
+  for s in range(0, segments) {
+    let angle = 2 * PI * s / segments;
+    push(vertices, vec(radius * cos(angle), -half, radius * sin(angle)));
+  }
+  let topCenter = len(vertices);
+  push(vertices, vec(0, half, 0));
+  let bottomCenter = len(vertices);
+  push(vertices, vec(0, -half, 0));
+
+  let faces = [];
+  for s in range(0, segments) {
+    let next = (s + 1) % segments;
+    push(faces, [s, next, segments + next, segments + s]);
+    push(faces, [topCenter, next, s]);
+    push(faces, [bottomCenter, segments + s, segments + next]);
+  }
+  return mesh(vertices, faces, nil);
+}
+
+function cone(radius, height, segments) {
+  let half = height / 2;
+  let vertices = [];
+  for s in range(0, segments) {
+    let angle = 2 * PI * s / segments;
+    push(vertices, vec(radius * cos(angle), -half, radius * sin(angle)));
+  }
+  let bottomCenter = len(vertices);
+  push(vertices, vec(0, -half, 0));
+  let apex = len(vertices);
+  push(vertices, vec(0, half, 0));
+
+  let faces = [];
+  for s in range(0, segments) {
+    let next = (s + 1) % segments;
+    push(faces, [s, next, apex]);
+    push(faces, [bottomCenter, next, s]);
+  }
+  return mesh(vertices, faces, nil);
+}
+
+// A flat grid in the XZ plane, handy as a floor.
+function plane(size, cells) {
+  let half = size / 2;
+  let step = size / cells;
+  let vertices = [];
+  for row in range(0, cells + 1) {
+    for column in range(0, cells + 1) {
+      push(vertices, vec(-half + column * step, 0, -half + row * step));
+    }
+  }
+  let stride = cells + 1;
+  let faces = [];
+  for row in range(0, cells) {
+    for column in range(0, cells) {
+      let a = row * stride + column;
+      let b = a + 1;
+      let c = a + stride + 1;
+      let d = a + stride;
+      push(faces, [a, b, c, d]);
+    }
+  }
+  return mesh(vertices, faces, nil);
+}
+
+function torus(majorRadius, minorRadius, majorSegments, minorSegments) {
+  let vertices = [];
+  for i in range(0, majorSegments) {
+    let u = 2 * PI * i / majorSegments;
+    for j in range(0, minorSegments) {
+      let v = 2 * PI * j / minorSegments;
+      let ring = majorRadius + minorRadius * cos(v);
+      push(vertices, vec(
+        ring * cos(u),
+        minorRadius * sin(v),
+        ring * sin(u)
+      ));
+    }
+  }
+  let faces = [];
+  for i in range(0, majorSegments) {
+    let ni = (i + 1) % majorSegments;
+    for j in range(0, minorSegments) {
+      let nj = (j + 1) % minorSegments;
+      let a = i * minorSegments + j;
+      let b = ni * minorSegments + j;
+      let c = ni * minorSegments + nj;
+      let d = i * minorSegments + nj;
+      push(faces, [a, b, c, d]);
+    }
+  }
+  return mesh(vertices, faces, nil);
+}
+
+function pyramid(size, height) {
+  let hx = size / 2;
+  let hy = height / 2;
+  let vertices = [
+    vec(-hx, -hy, -hx),
+    vec(hx, -hy, -hx),
+    vec(hx, -hy, hx),
+    vec(-hx, -hy, hx),
+    vec(0, hy, 0),
+  ];
+  let faces = [
+    [0, 1, 4],
+    [1, 2, 4],
+    [2, 3, 4],
+    [3, 0, 4],
+    [0, 3, 2, 1],
+  ];
+  return mesh(vertices, faces, nil);
+}
+
+// ------------------------------- transforms --------------------------------
+
+// Bakes a node's scale, XYZ rotation and translation into world-space vertices.
+function _worldVertices(node) {
+  let source = node.mesh.vertices;
+  let scale = _asVec(node.scale, vec(1, 1, 1));
+  let rotation = _asVec(node.rotation, vec(0, 0, 0));
+  let position = _asVec(node.position, vec(0, 0, 0));
+  let cx = cos(rotation.x);
+  let sx = sin(rotation.x);
+  let cy = cos(rotation.y);
+  let sy = sin(rotation.y);
+  let cz = cos(rotation.z);
+  let sz = sin(rotation.z);
+
+  let out = [];
+  for v in source {
+    let x = v.x * scale.x;
+    let y = v.y * scale.y;
+    let z = v.z * scale.z;
+
+    let y1 = y * cx - z * sx;
+    let z1 = y * sx + z * cx;
+
+    let x2 = x * cy + z1 * sy;
+    let z2 = -x * sy + z1 * cy;
+
+    let x3 = x2 * cz - y1 * sz;
+    let y3 = x2 * sz + y1 * cz;
+
+    push(out, vec(x3 + position.x, y3 + position.y, z2 + position.z));
+  }
+  return out;
+}
+
+// -------------------------------- camera -----------------------------------
+
+// fov is in degrees. `up` is usually vec(0, 1, 0).
+function camera(position, target, up, fov, near, far) {
+  return {
+    position: position,
+    target: target,
+    up: up,
+    fov: fov,
+    near: near,
+    far: far,
+  };
+}
+
+function _basis(cam) {
+  let forward = normalize(sub(cam.target, cam.position));
+  let right = normalize(cross(forward, cam.up));
+  let up = cross(right, forward);
+  return {forward: forward, right: right, up: up};
+}
+
+// Projects a world point to screen space with a camera. Returns an {x, y,
+// depth} map, or nil when the point is behind the near plane.
+function project(cam, point, width, height) {
+  return _project(point, cam, _basis(cam), width, height);
+}
+
+// Projects a world point to screen space. Returns {x, y, depth} or nil when
+// the point is behind the near plane.
+function _project(point, cam, basis, width, height) {
+  let relative = sub(point, cam.position);
+  let x = dot(relative, basis.right);
+  let y = dot(relative, basis.up);
+  let z = dot(relative, basis.forward);
+  if (z <= cam.near) { return nil; }
+
+  let focal = 1 / tan(cam.fov * PI / 360);
+  let aspect = width / height;
+  let nx = (x * focal / aspect) / z;
+  let ny = (y * focal) / z;
+  return {
+    x: (nx * 0.5 + 0.5) * width,
+    y: (0.5 - ny * 0.5) * height,
+    depth: z,
+  };
+}
+
+// ------------------------------ triangle list ------------------------------
+
+function _triangles(scope, cam, width, height, options) {
+  let basis = _basis(cam);
+  let light = normalize(_asVec(_option(options, "light", vec(-0.4, 0.8, 0.5)),
+    vec(-0.4, 0.8, 0.5)));
+  let ambient = _option(options, "ambient", 0.28);
+  let fallback = _parseColor(_option(options, "color", _DEFAULT_COLOR), _DEFAULT_COLOR);
+  let focal = 1 / tan(cam.fov * PI / 360);
+  let aspect = width / height;
+  let tris = [];
+
+  for node in scope.objects {
+    let world = _worldVertices(node);
+    let meshColor = _parseColor(node.color, fallback);
+    for face in node.mesh.faces {
+      let points = face;
+      let faceColor = meshColor;
+      if (type(face) == "map") {
+        points = face.points;
+        faceColor = _parseColor(face.color, meshColor);
+      }
+      let count = len(points);
+      if (count < 3) { continue; }
+      for i in range(1, count - 1) {
+        let p0 = world[points[0]];
+        let p1 = world[points[i]];
+        let p2 = world[points[i + 1]];
+
+        let normal = cross(sub(p1, p0), sub(p2, p0));
+        let normalLength = magnitude(normal);
+        if (normalLength == 0) { continue; }
+        normal = mul(normal, 1 / normalLength);
+
+        let brightness = ambient + (1 - ambient) * abs(dot(normal, light));
+        if (brightness > 1) { brightness = 1; }
+        let shaded = _shade(faceColor, brightness);
+
+        let a = _project(p0, cam, basis, width, height);
+        if (a == nil) { continue; }
+        let b = _project(p1, cam, basis, width, height);
+        if (b == nil) { continue; }
+        let c = _project(p2, cam, basis, width, height);
+        if (c == nil) { continue; }
+
+        let area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+        if (abs(area) < 0.5) { continue; }
+
+        push(tris, {
+          a: a,
+          b: b,
+          c: c,
+          color: shaded,
+          depth: (a.depth + b.depth + c.depth) / 3,
+        });
+      }
+    }
+  }
+  return _sortTriangles(tris);
+}
+
+// Merge sort by average camera depth, farthest first (painter's algorithm).
+function _sortTriangles(tris) {
+  if (len(tris) <= 1) { return tris; }
+  let middle = int(len(tris) / 2);
+  let left = _sortTriangles(slice(tris, 0, middle));
+  let right = _sortTriangles(slice(tris, middle, len(tris)));
+  let merged = [];
+  let i = 0;
+  let j = 0;
+  while (i < len(left) and j < len(right)) {
+    if (left[i].depth >= right[j].depth) {
+      push(merged, left[i]);
+      i += 1;
+    } else {
+      push(merged, right[j]);
+      j += 1;
+    }
+  }
+  while (i < len(left)) {
+    push(merged, left[i]);
+    i += 1;
+  }
+  while (j < len(right)) {
+    push(merged, right[j]);
+    j += 1;
+  }
+  return merged;
+}
+
+// ----------------------------- rasterization -------------------------------
+
+function _interpolateX(p, q, y) {
+  if (p.y == q.y) { return p.x; }
+  return p.x + (q.x - p.x) * (y - p.y) / (q.y - p.y);
+}
+
+function _raster(backend, canvas, tri, width, height) {
+  let p0 = tri.a;
+  let p1 = tri.b;
+  let p2 = tri.c;
+  if (p0.y > p1.y) { let t = p0; p0 = p1; p1 = t; }
+  if (p1.y > p2.y) { let t = p1; p1 = p2; p2 = t; }
+  if (p0.y > p1.y) { let t = p0; p0 = p1; p1 = t; }
+
+  let yStart = int(ceil(p0.y));
+  let yEnd = int(floor(p2.y));
+  if (yStart < 0) { yStart = 0; }
+  if (yEnd > height - 1) { yEnd = height - 1; }
+  if (yEnd < yStart) { return; }
+
+  for y in range(yStart, yEnd + 1) {
+    let scan = y + 0.5;
+    let xa = _interpolateX(p0, p2, scan);
+    let xb = 0;
+    if (scan < p1.y) {
+      xb = _interpolateX(p0, p1, scan);
+    } else {
+      xb = _interpolateX(p1, p2, scan);
+    }
+    let left = xa;
+    let right = xb;
+    if (left > right) { let t = left; left = right; right = t; }
+    let x0 = int(ceil(left));
+    let x1 = int(floor(right));
+    if (x1 < 0 or x0 > width - 1) { continue; }
+    if (x0 < 0) { x0 = 0; }
+    if (x1 > width - 1) { x1 = width - 1; }
+    if (x1 < x0) { continue; }
+
+    if (backend == "ui") {
+      uiDrawLine(canvas, x0, y, x1, y, tri.color);
+    } else {
+      gfxLine(canvas, x0, y, x1, y, tri.color);
+    }
+  }
+}
+
+function _wire(backend, canvas, tri) {
+  if (backend == "ui") {
+    uiDrawLine(canvas, tri.a.x, tri.a.y, tri.b.x, tri.b.y, tri.color);
+    uiDrawLine(canvas, tri.b.x, tri.b.y, tri.c.x, tri.c.y, tri.color);
+    uiDrawLine(canvas, tri.c.x, tri.c.y, tri.a.x, tri.a.y, tri.color);
+  } else {
+    gfxLine(canvas, tri.a.x, tri.a.y, tri.b.x, tri.b.y, tri.color);
+    gfxLine(canvas, tri.b.x, tri.b.y, tri.c.x, tri.c.y, tri.color);
+    gfxLine(canvas, tri.c.x, tri.c.y, tri.a.x, tri.a.y, tri.color);
+  }
+}
+
+function _draw(backend, canvas, tris, width, height, wireframe) {
+  for tri in tris {
+    if (wireframe) {
+      _wire(backend, canvas, tri);
+    } else {
+      _raster(backend, canvas, tri, width, height);
+    }
+  }
+}
+
+// -------------------------------- outputs ----------------------------------
+
+// Draws a scene into a window canvas of the given size.
+function renderUi(canvas, scope, cam, width, height, options) {
+  let background = _parseColor(_option(options, "background", _BACKGROUND), _BACKGROUND);
+  uiDrawClear(canvas, background);
+  let tris = _triangles(scope, cam, width, height, options);
+  _draw("ui", canvas, tris, width, height, _option(options, "wireframe", false));
+  return len(tris);
+}
+
+// Draws a scene into an offscreen canvas created with gfxCreate.
+function renderCanvas(canvas, scope, cam, options) {
+  let width = gfxWidth(canvas);
+  let height = gfxHeight(canvas);
+  let background = _parseColor(_option(options, "background", _BACKGROUND), _BACKGROUND);
+  gfxClear(canvas, background);
+  let tris = _triangles(scope, cam, width, height, options);
+  _draw("soft", canvas, tris, width, height, _option(options, "wireframe", false));
+  return len(tris);
+}
+
+// Renders a scene to a .bmp (or .ppm) file without opening a window.
+function renderBmp(path, scope, cam, width, height, options) {
+  let background = _parseColor(_option(options, "background", _BACKGROUND), _BACKGROUND);
+  let canvas = gfxCreate(width, height, background);
+  let count = renderCanvas(canvas, scope, cam, options);
+  gfxSave(canvas, path);
+  return count;
+}
+
+// -------------------------------- viewer -----------------------------------
+
+// Opens a window and renders the scene on a timer. The camera orbits its
+// target; arrows/WASD rotate, the mouse wheel zooms.
+//
+// Options: title, width, height, fps, camera, spin, spinSpeed, render.
+function show(scope, options) {
+  let width = _option(options, "width", 800);
+  let height = _option(options, "height", 600);
+  let title = _option(options, "title", "GOON 3D");
+  let fps = _option(options, "fps", 60);
+  let renderOptions = _option(options, "render", {});
+  let spin = _option(options, "spin", true);
+  let spinSpeed = _option(options, "spinSpeed", 0.6);
+  let cam = _option(options, "camera",
+    camera(vec(3.2, 2.4, 5.2), vec(0, 0, 0), vec(0, 1, 0), 60, 0.1, 200));
+
+  let target = cam.target;
+  let dx = cam.position.x - target.x;
+  let dz = cam.position.z - target.z;
+  let radius = sqrt(dx * dx + dz * dz);
+  let lift = cam.position.y - target.y;
+  let yaw = atan2(dx, dz);
+  let previous = clock();
+
+  let window = uiWindow(title, width, height);
+  let canvas = uiCanvas(window, 0, 0, width, height);
+
+  let interval = max(1, int(1000 / fps));
+  uiSetTimer(window, 1, interval);
+
+  uiRun(window, function(event) {
+    if (event.type == "timer") {
+      let now = clock();
+      let delta = (now - previous) / 1000;
+      previous = now;
+      if (delta > 0.25) { delta = 0.25; }
+      if (spin) { yaw = yaw + spinSpeed * delta; }
+      cam.position = vec(
+        target.x + radius * sin(yaw),
+        target.y + lift,
+        target.z + radius * cos(yaw)
+      );
+      renderUi(canvas, scope, cam, width, height, renderOptions);
+    } else if (event.type == "key") {
+      let key = event.key;
+      if (key == 37 or key == 65) { yaw = yaw - 0.1; }
+      else if (key == 39 or key == 68) { yaw = yaw + 0.1; }
+      else if (key == 38 or key == 87) { lift = lift + 0.2; }
+      else if (key == 40 or key == 83) { lift = lift - 0.2; }
+      else if (key == 187 or key == 107) { radius = max(0.5, radius * 0.9); }
+      else if (key == 189 or key == 109) { radius = min(80, radius * 1.1); }
+      renderUi(canvas, scope, cam, width, height, renderOptions);
+    } else if (event.type == "wheel") {
+      radius = radius * (1 - event.delta / 1200);
+      if (radius < 0.5) { radius = 0.5; }
+      renderUi(canvas, scope, cam, width, height, renderOptions);
+    }
+    return true;
+  });
+
+  uiStopTimer(window, 1);
+  return window;
+}

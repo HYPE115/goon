@@ -1,0 +1,510 @@
+// Kernel-building toolkit: the data structures and encodings an operating
+// system kernel needs, written in pure GOON and testable on any machine.
+//
+//   let kernel = import("kernel");
+//
+//   let allocator = kernel.frames(4096);
+//   let frame = kernel.allocateFrame(allocator);      // 0
+//
+//   let space = kernel.addressSpace();
+//   kernel.mapPage(space, 0x400000, frame * 4096, {present: true, writable: true});
+//   print(kernel.translate(space, 0x400010));          // 16
+//
+//   let gdt = kernel.segmentDescriptor(0, 0xFFFFF, 0x9A, 0xA);
+//   let idt = kernel.interruptGate(0x1000, 0x08, 0x8E);
+//
+//   let elf = kernel.parseElf64(readBytes("program.elf"));
+//   for segment in kernel.loadableSegments(elf) {
+//     print(kernel.hex(segment.virtualAddress, 8), segment.memorySize);
+//   }
+//
+// The module never touches real memory or hardware: it models the structures
+// (bitmaps, page tables, descriptors) so a kernel project can build boot
+// images, test its layout math, or generate tables. 64-bit fields are byte
+// lists in little-endian order, because GOON numbers are doubles and cannot
+// hold every 64-bit value exactly.
+
+// ---------------------------------- bits -----------------------------------
+
+// A bitmap of `bits` zeroed bits, stored as a byte list.
+function bitmap(bits) {
+  let bytes = [];
+  for i in range(0, ceilDiv(bits, 8)) {
+    push(bytes, 0);
+  }
+  return {bits: bits, bytes: bytes};
+}
+
+function _bitByte(index) {
+  return floor(index / 8);
+}
+
+function _bitValue(index) {
+  return pow(2, index % 8);
+}
+
+function testBit(map, index) {
+  if (index < 0 or index >= map.bits) {
+    return false;
+  }
+  let byte = map.bytes[_bitByte(index)];
+  return floor(byte / _bitValue(index)) % 2 == 1;
+}
+
+function setBit(map, index) {
+  if (index < 0 or index >= map.bits or testBit(map, index)) {
+    return false;
+  }
+  let at = _bitByte(index);
+  map.bytes[at] = map.bytes[at] + _bitValue(index);
+  return true;
+}
+
+function clearBit(map, index) {
+  if (not testBit(map, index)) {
+    return false;
+  }
+  let at = _bitByte(index);
+  map.bytes[at] = map.bytes[at] - _bitValue(index);
+  return true;
+}
+
+function countSet(map) {
+  let count = 0;
+  for i in range(0, map.bits) {
+    if (testBit(map, i)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+// First zero bit at or after `start`, or nil when the bitmap is full.
+function findZero(map, start) {
+  for i in range(start, map.bits) {
+    if (not testBit(map, i)) {
+      return i;
+    }
+  }
+  return nil;
+}
+
+// ------------------------------- arithmetic --------------------------------
+
+function ceilDiv(value, divisor) {
+  return floor((value + divisor - 1) / divisor);
+}
+
+function alignDown(value, alignment) {
+  return floor(value / alignment) * alignment;
+}
+
+function alignUp(value, alignment) {
+  return ceilDiv(value, alignment) * alignment;
+}
+
+// ---------------------------- frame allocator ------------------------------
+
+// A physical frame allocator over a bitmap. `total` is the number of frames
+// (one per 4 KiB page, by convention).
+function frames(total) {
+  return {total: total, used: 0, map: bitmap(total), hint: 0};
+}
+
+function usedFrames(allocator) {
+  return allocator.used;
+}
+
+function freeFrames(allocator) {
+  return allocator.total - allocator.used;
+}
+
+// First free frame, searching from the hint and wrapping around.
+function allocateFrame(allocator) {
+  let found = findZero(allocator.map, allocator.hint);
+  if (found == nil) {
+    found = findZero(allocator.map, 0);
+  }
+  if (found == nil) {
+    return nil;
+  }
+  setBit(allocator.map, found);
+  allocator.used += 1;
+  allocator.hint = found + 1;
+  if (allocator.hint >= allocator.total) {
+    allocator.hint = 0;
+  }
+  return found;
+}
+
+function freeFrame(allocator, index) {
+  if (not clearBit(allocator.map, index)) {
+    return false;
+  }
+  allocator.used -= 1;
+  if (index < allocator.hint) {
+    allocator.hint = index;
+  }
+  return true;
+}
+
+// ------------------------------ paging math -------------------------------
+
+const PAGE_SIZE = 4096;
+
+// The five pieces of a 48-bit virtual address for 4-level paging.
+function pageIndices(address) {
+  return {
+    pml4: floor(address / pow(2, 39)) % 512,
+    pdpt: floor(address / pow(2, 30)) % 512,
+    pd: floor(address / pow(2, 21)) % 512,
+    pt: floor(address / pow(2, 12)) % 512,
+    offset: address % PAGE_SIZE
+  };
+}
+
+// A page-table entry as 8 little-endian bytes: the 4 KiB-aligned physical
+// address plus flag bits. `flags` is a map of booleans (present, writable,
+// user, writeThrough, cacheDisable, accessed, dirty, huge, global, noExecute).
+function pageEntry(address, flags) {
+  let low = alignDown(address, PAGE_SIZE);
+  if (flags != nil) {
+    if (flags.present) { low += 1; }
+    if (flags.writable) { low += 2; }
+    if (flags.user) { low += 4; }
+    if (flags.writeThrough) { low += 8; }
+    if (flags.cacheDisable) { low += 16; }
+    if (flags.accessed) { low += 32; }
+    if (flags.dirty) { low += 64; }
+    if (flags.huge) { low += 128; }
+    if (flags.global) { low += 256; }
+  }
+  let bytes = [];
+  for i in range(0, 8) {
+    push(bytes, floor(low / pow(256, i)) % 256);
+  }
+  if (flags != nil and flags.noExecute) {
+    bytes[7] = bytes[7] + 128;
+  }
+  return bytes;
+}
+
+// The physical address stored in an entry (bits 12-51).
+function entryAddress(entry) {
+  let low = 0;
+  for i in range(0, 6) {
+    low += entry[i] * pow(256, i);
+  }
+  low = alignDown(low, PAGE_SIZE);
+  return low + (entry[6] % 16) * pow(2, 48);
+}
+
+function entryFlags(entry) {
+  let value = entry[0];
+  return {
+    present: value % 2 == 1,
+    writable: floor(value / 2) % 2 == 1,
+    user: floor(value / 4) % 2 == 1,
+    writeThrough: floor(value / 8) % 2 == 1,
+    cacheDisable: floor(value / 16) % 2 == 1,
+    accessed: floor(value / 32) % 2 == 1,
+    dirty: floor(value / 64) % 2 == 1,
+    huge: floor(value / 128) % 2 == 1,
+    global: floor(value / 256) % 2 == 1,
+    noExecute: entry[7] >= 128
+  };
+}
+
+// --------------------------- address space model ---------------------------
+
+// A software 4-level page table (4 KiB pages only, no huge pages).
+function addressSpace() {
+  return {pml4: {}, mappings: 0};
+}
+
+function _child(table, index) {
+  let key = str(index);
+  if (not has(table, key)) {
+    table[key] = {};
+  }
+  return table[key];
+}
+
+function mapPage(space, virtual, physical, flags) {
+  let index = pageIndices(virtual);
+  let pdpt = _child(space.pml4, index.pml4);
+  let pd = _child(pdpt, index.pdpt);
+  let pt = _child(pd, index.pd);
+  let key = str(index.pt);
+  if (not has(pt, key)) {
+    space.mappings += 1;
+  }
+  pt[key] = {frame: alignDown(physical, PAGE_SIZE), flags: flags};
+  return space;
+}
+
+// Physical address for a virtual one, or nil when the page is not mapped.
+function translate(space, virtual) {
+  let index = pageIndices(virtual);
+  if (not has(space.pml4, str(index.pml4))) {
+    return nil;
+  }
+  let pdpt = space.pml4[str(index.pml4)];
+  if (not has(pdpt, str(index.pdpt))) {
+    return nil;
+  }
+  let pd = pdpt[str(index.pdpt)];
+  if (not has(pd, str(index.pd))) {
+    return nil;
+  }
+  let pt = pd[str(index.pd)];
+  if (not has(pt, str(index.pt))) {
+    return nil;
+  }
+  return pt[str(index.pt)].frame + index.offset;
+}
+
+function unmapPage(space, virtual) {
+  let index = pageIndices(virtual);
+  if (not has(space.pml4, str(index.pml4))) {
+    return false;
+  }
+  let pdpt = space.pml4[str(index.pml4)];
+  if (not has(pdpt, str(index.pdpt))) {
+    return false;
+  }
+  let pd = pdpt[str(index.pdpt)];
+  if (not has(pd, str(index.pd))) {
+    return false;
+  }
+  let pt = pd[str(index.pd)];
+  let key = str(index.pt);
+  if (not has(pt, key)) {
+    return false;
+  }
+  delete(pt, key);
+  space.mappings -= 1;
+  return true;
+}
+
+// ------------------------- descriptors (GDT / IDT) -------------------------
+
+// An 8-byte GDT segment descriptor. `limit` is 20 bits, `access` the access
+// byte (for example 0x9A code, 0x92 data), `flags` the 4-bit flag nibble
+// (granularity 8, size 4, long mode 2, available 1).
+function segmentDescriptor(base, limit, access, flags) {
+  let limitLow = limit % 65536;
+  let limitHigh = floor(limit / 65536) % 16;
+  return [
+    limitLow % 256,
+    floor(limitLow / 256) % 256,
+    base % 256,
+    floor(base / 256) % 256,
+    floor(base / 65536) % 256,
+    access % 256,
+    limitHigh + (flags % 16) * 16,
+    floor(base / 16777216) % 256
+  ];
+}
+
+function descriptorBase(descriptor) {
+  return descriptor[2] + descriptor[3] * 256 + descriptor[4] * 65536 +
+    descriptor[7] * 16777216;
+}
+
+function descriptorLimit(descriptor) {
+  let limit = descriptor[0] + descriptor[1] * 256 +
+    (descriptor[6] % 16) * 65536;
+  return limit;
+}
+
+// A 16-byte IDT gate descriptor for a 64-bit interrupt or trap gate.
+// `attributes` is the type byte, for example 0x8E (present, DPL 0, interrupt).
+function interruptGate(handler, selector, attributes) {
+  let gate = [
+    handler % 256,
+    floor(handler / 256) % 256,
+    selector % 256,
+    floor(selector / 256) % 256,
+    0,
+    attributes % 256,
+    floor(handler / 65536) % 256,
+    floor(handler / 16777216) % 256,
+    floor(handler / pow(2, 32)) % 256,
+    floor(handler / pow(2, 40)) % 256,
+    floor(handler / pow(2, 48)) % 256,
+    floor(handler / pow(2, 56)) % 256
+  ];
+  for i in range(0, 4) {
+    push(gate, 0);
+  }
+  return gate;
+}
+
+// The handler address stored in an IDT gate (exact below 2^53).
+function gateHandler(gate) {
+  let low = gate[0] + gate[1] * 256 + gate[6] * 65536 + gate[7] * 16777216;
+  let high = gate[8] + gate[9] * 256 + gate[10] * 65536 + gate[11] * 16777216;
+  return low + high * pow(2, 32);
+}
+
+// ------------------------------- ring buffer -------------------------------
+
+// A fixed-capacity FIFO, the usual shape of a keyboard or serial queue.
+function ring(capacity) {
+  let items = [];
+  for i in range(0, capacity) {
+    push(items, nil);
+  }
+  return {capacity: capacity, items: items, head: 0, count: 0};
+}
+
+// Adds a value; returns false when the buffer is full.
+function ringPush(buffer, value) {
+  if (buffer.count == buffer.capacity) {
+    return false;
+  }
+  let index = (buffer.head + buffer.count) % buffer.capacity;
+  buffer.items[index] = value;
+  buffer.count += 1;
+  return true;
+}
+
+// Removes the oldest value, or nil when the buffer is empty.
+function ringPop(buffer) {
+  if (buffer.count == 0) {
+    return nil;
+  }
+  let value = buffer.items[buffer.head];
+  buffer.items[buffer.head] = nil;
+  buffer.head = (buffer.head + 1) % buffer.capacity;
+  buffer.count -= 1;
+  return value;
+}
+
+function ringPeek(buffer) {
+  if (buffer.count == 0) {
+    return nil;
+  }
+  return buffer.items[buffer.head];
+}
+
+function ringSize(buffer) {
+  return buffer.count;
+}
+
+function ringEmpty(buffer) {
+  return buffer.count == 0;
+}
+
+function ringFull(buffer) {
+  return buffer.count == buffer.capacity;
+}
+
+// -------------------------------- ELF64 ------------------------------------
+
+function _u16(data, offset) {
+  return data[offset] + data[offset + 1] * 256;
+}
+
+function _u32(data, offset) {
+  return data[offset] + data[offset + 1] * 256 + data[offset + 2] * 65536 +
+    data[offset + 3] * 16777216;
+}
+
+// 64-bit fields are read as low + high * 2^32; addresses below 2^53 are exact.
+function _u64(data, offset) {
+  return _u32(data, offset) + _u32(data, offset + 4) * pow(2, 32);
+}
+
+function _bytes(value) {
+  if (type(value) == "list") {
+    return value;
+  }
+  if (type(value) == "string") {
+    let out = [];
+    for i in range(0, len(value)) {
+      push(out, ord(value[i]));
+    }
+    return out;
+  }
+  error("kernel: expected a string or a byte list");
+}
+
+// Parses a 64-bit little-endian ELF header and its program headers.
+// Returns {type, machine, entry, segments: [{type, flags, offset,
+// virtualAddress, physicalAddress, fileSize, memorySize, align}]}.
+function parseElf64(value) {
+  let data = _bytes(value);
+  if (len(data) < 64) {
+    error("kernel: not enough data for an ELF64 header");
+  }
+  if (data[0] != 127 or data[1] != 69 or data[2] != 76 or data[3] != 70) {
+    error("kernel: not an ELF file");
+  }
+  if (data[4] != 2) {
+    error("kernel: only 64-bit ELF files are supported");
+  }
+  if (data[5] != 1) {
+    error("kernel: only little-endian ELF files are supported");
+  }
+  let entry = _u64(data, 24);
+  let programOffset = _u64(data, 32);
+  let entrySize = _u16(data, 54);
+  let count = _u16(data, 56);
+  let segments = [];
+  for i in range(0, count) {
+    let offset = programOffset + i * entrySize;
+    if (offset + 56 > len(data)) {
+      break;
+    }
+    push(segments, {
+      type: _u32(data, offset),
+      flags: _u32(data, offset + 4),
+      offset: _u64(data, offset + 8),
+      virtualAddress: _u64(data, offset + 16),
+      physicalAddress: _u64(data, offset + 24),
+      fileSize: _u64(data, offset + 32),
+      memorySize: _u64(data, offset + 40),
+      align: _u64(data, offset + 48)
+    });
+  }
+  return {
+    type: _u16(data, 16),
+    machine: _u16(data, 18),
+    entry: entry,
+    segments: segments
+  };
+}
+
+// Only the PT_LOAD segments the kernel actually copies into memory.
+function loadableSegments(elf) {
+  let loadable = [];
+  for segment in elf.segments {
+    if (segment.type == 1) {
+      push(loadable, segment);
+    }
+  }
+  return loadable;
+}
+
+// ------------------------------- formatting --------------------------------
+
+// Lowercase hexadecimal, zero-padded to `width`.
+function hex(value, width) {
+  let digits = "0123456789abcdef";
+  let number = int(value);
+  let text = "";
+  if (number == 0) {
+    text = "0";
+  }
+  while (number > 0) {
+    let digit = number % 16;
+    text = digits[digit] + text;
+    number = floor(number / 16);
+  }
+  while (len(text) < width) {
+    text = "0" + text;
+  }
+  return text;
+}

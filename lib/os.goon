@@ -1,0 +1,509 @@
+// A small complete operating system model written in GOON: boot, devices,
+// processes, a round-robin scheduler, syscalls, virtual memory, a virtual
+// filesystem and a shell, all running on the GOON runtime.
+//
+//   let os = import("os");
+//   let system = os.boot(nil);
+//   os.startShell(system);
+//   os.feed(system, "help\n");
+//   os.run(system, 200);
+//   print(os.consoleOutput(system));
+//
+// The OS never touches the host: memory is a frame allocator plus a page-table
+// model (kernel module), storage is the in-memory vfs module, and "hardware"
+// is a snapshot of the real machine taken once at boot (hardware module).
+// Processes are cooperative GOON callbacks: the scheduler calls one `step`
+// per time slice, so a process yields by returning.
+
+import {kernel};
+import {vfs};
+
+const STACK_FRAMES = 4;
+const PROCESS_BASE = 268435456; // 0x10000000
+const PROCESS_STRIDE = 65536;
+const MAX_STEPS = 1000;
+
+// ------------------------------- devices -----------------------------------
+
+function registerDevice(system, name, kind, handler) {
+  let device = {name: name, kind: kind, handler: handler, reads: 0, writes: 0};
+  system.devices[name] = device;
+  return device;
+}
+
+function device(system, name) {
+  if (not has(system.devices, name)) {
+    return nil;
+  }
+  return system.devices[name];
+}
+
+function writeDevice(system, name, value) {
+  let target = device(system, name);
+  if (target == nil) {
+    error("os: no such device: " + name);
+  }
+  target.writes += 1;
+  return target.handler(target, value);
+}
+
+function readDevice(system, name) {
+  let target = device(system, name);
+  if (target == nil) {
+    error("os: no such device: " + name);
+  }
+  target.reads += 1;
+  return target.handler(target, nil);
+}
+
+// ------------------------------- processes ---------------------------------
+
+function processById(system, pid) {
+  for process in system.processes {
+    if (process.pid == pid) {
+      return process;
+    }
+  }
+  return nil;
+}
+
+function spawn(system, name, step) {
+  let process = {
+    pid: system.nextPid,
+    name: name,
+    step: step,
+    state: "ready",
+    waiting: 0,
+    exitCode: nil,
+    error: nil,
+    cpuTime: 0,
+    frames: [],
+    base: PROCESS_BASE + system.nextPid * PROCESS_STRIDE
+  };
+  system.nextPid += 1;
+
+  // Give every process four pages of private memory in the shared address
+  // space model and back them with real frames from the allocator.
+  for i in range(0, STACK_FRAMES) {
+    let frame = kernel.allocateFrame(system.memoryFrames);
+    if (frame == nil) {
+      break;
+    }
+    push(process.frames, frame);
+    kernel.mapPage(
+      system.addressSpace,
+      process.base + i * kernel.PAGE_SIZE,
+      frame * kernel.PAGE_SIZE,
+      {present: true, writable: true}
+    );
+  }
+
+  push(system.processes, process);
+  return process;
+}
+
+function _release(system, process) {
+  for i in range(0, len(process.frames)) {
+    kernel.unmapPage(system.addressSpace, process.base + i * kernel.PAGE_SIZE);
+    kernel.freeFrame(system.memoryFrames, process.frames[i]);
+  }
+  process.frames = [];
+}
+
+// Ends the running process with an exit code.
+function exitProcess(system, code) {
+  let process = system.running;
+  if (process == nil) {
+    error("os: no running process");
+  }
+  process.state = "done";
+  process.exitCode = code;
+  _release(system, process);
+  return code;
+}
+
+// Gives the CPU back: the process stays ready for the next slice.
+function yieldProcess(system) {
+  if (system.running != nil) {
+    system.running.state = "ready";
+  }
+  return nil;
+}
+
+// Blocks the process for `ticks` scheduler rounds.
+function sleepProcess(system, ticks) {
+  if (system.running != nil) {
+    system.running.state = "waiting";
+    system.running.waiting = ticks;
+  }
+  return nil;
+}
+
+function killProcess(system, pid) {
+  let process = processById(system, pid);
+  if (process == nil or process.state == "done") {
+    return false;
+  }
+  if (process.state != "done") {
+    _release(system, process);
+  }
+  process.state = "done";
+  process.exitCode = -9;
+  return true;
+}
+
+// Runs one ready process for one time slice. Returns the process that ran, or
+// nil when nothing was runnable.
+function schedule(system) {
+  system.clock += 1;
+  for process in system.processes {
+    if (process.state == "waiting") {
+      process.waiting -= 1;
+      if (process.waiting <= 0) {
+        process.state = "ready";
+      }
+    }
+  }
+  if (len(system.processes) == 0) {
+    return nil;
+  }
+  for attempt in range(0, len(system.processes)) {
+    system.current = (system.current + 1) % len(system.processes);
+    let process = system.processes[system.current];
+    if (process.state != "ready") {
+      continue;
+    }
+    process.state = "running";
+    system.running = process;
+    let outcome = try(function() {
+      return process.step(process, system);
+    });
+    process.cpuTime += 1;
+    if (not outcome.ok) {
+      process.state = "done";
+      process.exitCode = -1;
+      process.error = outcome.error;
+      _release(system, process);
+    } else if (process.state == "running") {
+      process.state = "ready";
+    }
+    system.running = nil;
+    system.switches += 1;
+    return process;
+  }
+  return nil;
+}
+
+function runnable(system) {
+  for process in system.processes {
+    if (process.state == "ready" or process.state == "waiting") {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Runs the scheduler for at most `steps` slices (or until nothing is left).
+function run(system, steps) {
+  for i in range(0, steps) {
+    if (not runnable(system)) {
+      break;
+    }
+    schedule(system);
+  }
+  return system;
+}
+
+function processList(system) {
+  let entries = [];
+  for process in system.processes {
+    push(entries, {
+      pid: process.pid,
+      name: process.name,
+      state: process.state,
+      cpuTime: process.cpuTime,
+      exitCode: process.exitCode
+    });
+  }
+  return entries;
+}
+
+// ------------------------------- syscalls ----------------------------------
+
+function registerSyscall(system, number, name, handler) {
+  system.syscalls[str(number)] = {number: number, name: name, handler: handler};
+}
+
+function syscall(system, number, arguments) {
+  let key = str(number);
+  if (not has(system.syscalls, key)) {
+    error("os: unknown syscall " + key);
+  }
+  system.syscallCount += 1;
+  return system.syscalls[key].handler(system, arguments);
+}
+
+function _installSyscalls(system) {
+  registerSyscall(system, 1, "write", function(system, arguments) {
+    return writeDevice(system, "console", str(arguments[0]));
+  });
+  registerSyscall(system, 2, "read", function(system, arguments) {
+    return readDevice(system, "keyboard");
+  });
+  registerSyscall(system, 3, "exit", function(system, arguments) {
+    return exitProcess(system, int(arguments[0]));
+  });
+  registerSyscall(system, 4, "yield", function(system, arguments) {
+    return yieldProcess(system);
+  });
+  registerSyscall(system, 5, "sleep", function(system, arguments) {
+    return sleepProcess(system, int(arguments[0]));
+  });
+  registerSyscall(system, 6, "getpid", function(system, arguments) {
+    if (system.running == nil) {
+      return nil;
+    }
+    return system.running.pid;
+  });
+  registerSyscall(system, 7, "spawn", function(system, arguments) {
+    return spawn(system, arguments[0], arguments[1]).pid;
+  });
+  registerSyscall(system, 8, "uptime", function(system, arguments) {
+    return system.clock;
+  });
+  registerSyscall(system, 9, "memory", function(system, arguments) {
+    return {
+      used: kernel.usedFrames(system.memoryFrames),
+      free: kernel.freeFrames(system.memoryFrames),
+      mapped: system.addressSpace.mappings
+    };
+  });
+}
+
+// --------------------------------- boot ------------------------------------
+
+function boot(options) {
+  let system = {
+    platform: "goon-os",
+    version: "1.0",
+    clock: 0,
+    processes: [],
+    nextPid: 1,
+    current: -1,
+    running: nil,
+    switches: 0,
+    syscalls: {},
+    syscallCount: 0,
+    devices: {},
+    memoryFrames: kernel.frames(1024),
+    addressSpace: kernel.addressSpace(),
+    filesystem: vfs.create(),
+    console: [],
+    keyboard: kernel.ring(128),
+    shellLine: "",
+    machine: hardware(),
+    log: []
+  };
+
+  registerDevice(system, "console", "console", function(target, value) {
+    push(system.console, str(value));
+    return len(system.console);
+  });
+  registerDevice(system, "keyboard", "keyboard", function(target, value) {
+    if (value == nil) {
+      return kernel.ringPop(system.keyboard);
+    }
+    if (not kernel.ringPush(system.keyboard, value)) {
+      return false;
+    }
+    return true;
+  });
+  registerDevice(system, "clock", "clock", function(target, value) {
+    return system.clock;
+  });
+  _installSyscalls(system);
+
+  vfs.mkdir(system.filesystem, "/bin");
+  vfs.mkdir(system.filesystem, "/home");
+  vfs.mkdir(system.filesystem, "/dev");
+  vfs.write(system.filesystem, "/etc/motd", "Welcome to goon-os\n");
+
+  push(system.log, "goon-os " + system.version + " booting");
+  push(system.log, "cpu: " + system.machine.cpu.name);
+  push(system.log, "memory: " + str(system.machine.memory.total) + " bytes");
+  push(system.log, "frames: " + str(system.memoryFrames.total));
+  push(system.log, "devices: " + str(keys(system.devices)));
+  system.booted = 1;
+  push(system.log, "boot complete");
+  return system;
+}
+
+// --------------------------------- shell -----------------------------------
+
+function feed(system, text) {
+  for i in range(0, len(text)) {
+    writeDevice(system, "keyboard", text[i]);
+  }
+  return system;
+}
+
+function startShell(system) {
+  return spawn(system, "shell", function(process, system) {
+    let key = readDevice(system, "keyboard");
+    if (key == nil) {
+      sleepProcess(system, 1);
+      return;
+    }
+    if (key == "\n" or key == "\r") {
+      executeLine(system, system.shellLine);
+      system.shellLine = "";
+      return;
+    }
+    system.shellLine += key;
+  });
+}
+
+function executeLine(system, line) {
+  let text = trim(line);
+  let prompt = "goon-os:" + system.filesystem.cwd + "> " + text;
+  push(system.console, prompt);
+  if (text == "") {
+    return;
+  }
+  let outcome = try(function() {
+    return _dispatch(system, text);
+  });
+  if (not outcome.ok) {
+    push(system.console, "error: " + outcome.error);
+  }
+}
+
+function _dispatch(system, text) {
+  let parts = split(text, " ");
+  let command = parts[0];
+  let disk = system.filesystem;
+
+  if (command == "help") {
+    push(system.console, "commands: help ls cat write append mkdir rm cd pwd sh ps mem uptime echo clear exit");
+    return;
+  }
+  if (command == "ls") {
+    let path = ".";
+    if (len(parts) > 1) {
+      path = parts[1];
+    }
+    for entry in vfs.listDetailed(disk, path) {
+      let suffix = "";
+      if (entry.type == "dir") {
+        suffix = "/";
+      }
+      push(system.console, entry.type + " " + str(entry.size) + " " + entry.name + suffix);
+    }
+    return;
+  }
+  if (command == "cat") {
+    if (len(parts) < 2) {
+      error("usage: cat <file>");
+    }
+    push(system.console, vfs.read(disk, parts[1]));
+    return;
+  }
+  if (command == "write" or command == "append") {
+    if (len(parts) < 3) {
+      error("usage: " + command + " <file> <text>");
+    }
+    let rest = slice(text, len(command) + 1 + len(parts[1]) + 1, len(text));
+    if (command == "write") {
+      vfs.write(disk, parts[1], rest);
+    } else {
+      vfs.append(disk, parts[1], rest);
+    }
+    return;
+  }
+  if (command == "mkdir") {
+    if (len(parts) < 2) {
+      error("usage: mkdir <path>");
+    }
+    vfs.mkdir(disk, parts[1]);
+    return;
+  }
+  if (command == "rm") {
+    if (len(parts) < 2) {
+      error("usage: rm <path>");
+    }
+    if (not vfs.remove(disk, parts[1])) {
+      push(system.console, "not found: " + parts[1]);
+    }
+    return;
+  }
+  if (command == "cd") {
+    let path = "/";
+    if (len(parts) > 1) {
+      path = parts[1];
+    }
+    vfs.chdir(disk, path);
+    return;
+  }
+  if (command == "pwd") {
+    push(system.console, disk.cwd);
+    return;
+  }
+  if (command == "sh") {
+    if (len(parts) < 2) {
+      error("usage: sh <script>");
+    }
+    for line in split(vfs.read(disk, parts[1]), "\n") {
+      executeLine(system, line);
+    }
+    return;
+  }
+  if (command == "ps") {
+    for entry in processList(system) {
+      push(system.console, "pid " + str(entry.pid) + " " + entry.name + " " + entry.state +
+        " cpu=" + str(entry.cpuTime));
+    }
+    return;
+  }
+  if (command == "mem") {
+    let usage = syscall(system, 9, []);
+    push(system.console, "frames used: " + str(usage.used) + " free: " + str(usage.free) +
+      " mapped pages: " + str(usage.mapped));
+    return;
+  }
+  if (command == "uptime") {
+    push(system.console, str(syscall(system, 8, [])) + " ticks, " + str(system.switches) + " context switches");
+    return;
+  }
+  if (command == "echo") {
+    push(system.console, slice(text, 5, len(text)));
+    return;
+  }
+  if (command == "clear") {
+    system.console = [];
+    return;
+  }
+  if (command == "exit" or command == "shutdown") {
+    exitProcess(system, 0);
+    return;
+  }
+  push(system.console, "unknown command: " + command + " (try 'help')");
+}
+
+// Boots a shell, feeds it `commands` and runs until it stops.
+function session(commands) {
+  let system = boot(nil);
+  startShell(system);
+  for command in commands {
+    feed(system, command + "\n");
+  }
+  run(system, MAX_STEPS);
+  return system;
+}
+
+function consoleOutput(system) {
+  let text = "";
+  for line in system.console {
+    text += line + "\n";
+  }
+  return text;
+}

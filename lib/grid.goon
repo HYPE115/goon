@@ -1,0 +1,234 @@
+// 2D scalar fields ("grids") backed by a flat list, indexed `x + y * width`.
+//
+// A grid is a plain map: `{width, height, size, data}` where `data` is a list
+// of numbers in row-major order. Most operations mutate the grid in place and
+// return it, so calls can be chained.
+//
+//   let g = grid.create(64, 64, 0);     // 64x64, filled with 0
+//   grid.set(g, 10, 10, 1);
+//   let v = grid.sample(g, 10.4, 9.6);  // bilinear interpolation
+//   let total = grid.total(g);          // sum of every cell
+//   let copy = grid.clone(g);           // independent deep copy
+//
+// `create` takes a fill value; pass `nil` for zero. Everything else works on
+// any map that has `width`, `height` and `data`.
+
+// Creates a width*height grid filled with `fill` (nil means 0).
+function create(width, height, fill) {
+  let value = 0;
+  if (fill != nil) { value = fill; }
+  let size = width * height;
+  let data = [];
+  let i = 0;
+  while (i < size) {
+    push(data, value);
+    i += 1;
+  }
+  return {width: width, height: height, size: size, data: data};
+}
+
+// Wraps an existing flat list as a grid (no copy).
+function fromData(width, height, data) {
+  return {width: width, height: height, size: width * height, data: data};
+}
+
+function width(g) { return g.width; }
+function height(g) { return g.height; }
+function size(g) { return g.size; }
+
+// Flat index of cell (x, y).
+function index(g, x, y) {
+  return x + y * g.width;
+}
+
+// Raw read/write. No bounds checking; use `contains` if unsure.
+function get(g, x, y) {
+  return g.data[x + y * g.width];
+}
+
+function set(g, x, y, value) {
+  g.data[x + y * g.width] = value;
+  return g;
+}
+
+function contains(g, x, y) {
+  return x >= 0 and y >= 0 and x < g.width and y < g.height;
+}
+
+// Bilinear sample at floating-point coordinates, clamped to the border.
+function sample(g, x, y) {
+  let w = g.width;
+  let h = g.height;
+  if (x < 0.5) { x = 0.5; }
+  if (y < 0.5) { y = 0.5; }
+  if (x > w - 1.5) { x = w - 1.5; }
+  if (y > h - 1.5) { y = h - 1.5; }
+  let x0 = int(x);
+  let y0 = int(y);
+  let fx = x - x0;
+  let fy = y - y0;
+  let d = g.data;
+  let i00 = x0 + y0 * w;
+  let i10 = i00 + 1;
+  let i01 = i00 + w;
+  let i11 = i01 + 1;
+  let top = d[i00] * (1 - fx) + d[i10] * fx;
+  let bottom = d[i01] * (1 - fx) + d[i11] * fx;
+  return top * (1 - fy) + bottom * fy;
+}
+
+// Fills every cell with `value`.
+function fill(g, value) {
+  let d = g.data;
+  let n = g.size;
+  let i = 0;
+  while (i < n) {
+    d[i] = value;
+    i += 1;
+  }
+  return g;
+}
+
+function clear(g) {
+  return fill(g, 0);
+}
+
+// Copies source into target (both must be the same size); returns target.
+function copyInto(target, source) {
+  let n = source.size;
+  let a = target.data;
+  let b = source.data;
+  let i = 0;
+  while (i < n) {
+    a[i] = b[i];
+    i += 1;
+  }
+  return target;
+}
+
+// Independent deep copy.
+function clone(g) {
+  let out = create(g.width, g.height, 0);
+  copyInto(out, g);
+  return out;
+}
+
+// Calls callback(value, x, y) for every cell.
+function forEach(g, callback) {
+  let y = 0;
+  while (y < g.height) {
+    let x = 0;
+    while (x < g.width) {
+      callback(g.data[x + y * g.width], x, y);
+      x += 1;
+    }
+    y += 1;
+  }
+  return g;
+}
+
+// Calls callback(value, x, y) for the interior cells (skipping the border).
+function interior(g, callback) {
+  let y = 1;
+  while (y < g.height - 1) {
+    let x = 1;
+    while (x < g.width - 1) {
+      callback(g.data[x + y * g.width], x, y);
+      x += 1;
+    }
+    y += 1;
+  }
+  return g;
+}
+
+function total(g) {
+  let sum = 0;
+  let d = g.data;
+  let n = g.size;
+  let i = 0;
+  while (i < n) {
+    sum += d[i];
+    i += 1;
+  }
+  return sum;
+}
+
+function minimum(g) {
+  let best = g.data[0];
+  let d = g.data;
+  let n = g.size;
+  let i = 1;
+  while (i < n) {
+    if (d[i] < best) { best = d[i]; }
+    i += 1;
+  }
+  return best;
+}
+
+function maximum(g) {
+  let best = g.data[0];
+  let d = g.data;
+  let n = g.size;
+  let i = 1;
+  while (i < n) {
+    if (d[i] > best) { best = d[i]; }
+    i += 1;
+  }
+  return best;
+}
+
+function mean(g) {
+  if (g.size == 0) { return 0; }
+  return total(g) / g.size;
+}
+
+// Largest absolute value (useful for velocity fields).
+function peak(g) {
+  let best = 0;
+  let d = g.data;
+  let n = g.size;
+  let i = 0;
+  while (i < n) {
+    let v = abs(d[i]);
+    if (v > best) { best = v; }
+    i += 1;
+  }
+  return best;
+}
+
+// In place: g += constant.
+function addConstant(g, constant) {
+  let d = g.data;
+  let n = g.size;
+  let i = 0;
+  while (i < n) {
+    d[i] += constant;
+    i += 1;
+  }
+  return g;
+}
+
+// In place: g *= factor.
+function scale(g, factor) {
+  let d = g.data;
+  let n = g.size;
+  let i = 0;
+  while (i < n) {
+    d[i] *= factor;
+    i += 1;
+  }
+  return g;
+}
+
+// In place: target += factor * source (same size).
+function addScaled(target, source, factor) {
+  let a = target.data;
+  let b = source.data;
+  let n = target.size;
+  let i = 0;
+  while (i < n) {
+    a[i] += b[i] * factor;
+    i += 1;
+  }
+  return target;
+}
