@@ -1,0 +1,9 @@
+// Relative imports resolve next to this file, not next to main.goon.
+import {render} from "./button";
+
+function make(title) {
+  return {
+    title: title,
+    pages: [render("home"), render("settings")],
+  };
+}

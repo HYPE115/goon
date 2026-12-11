@@ -1,0 +1,79 @@
+// Microphone demo: record from the default capture device and save a WAV.
+//
+//   goon examples/demo_microphone.goon
+//
+// The window records 16-bit PCM through the desktop module, shows a live
+// level meter and timer, and writes recording.wav next to the shell when you
+// press "Stop & save" (or when the buffer fills up). Press Escape to quit.
+// The capture code is Windows-only; elsewhere the module reports that the
+// interface is unavailable.
+
+let desktop = import("desktop");
+let audio = import("audio");
+
+let app = desktop.app("GOON microphone", 720, 430, {dark: true});
+
+let heading = uiLabel(app, "Microphone", 28, 24, 400, 28);
+uiSetFont(heading, "Segoe UI", 18, true, false);
+
+let devices = desktop.microphone();
+let deviceName = "No capture device found";
+if (len(devices) > 0) {
+  deviceName = devices[0].name;
+}
+desktop.status(app, deviceName, 28, 60, 660);
+
+let meter = desktop.progress(app, 28, 122, 660, 14);
+let timeLabel = uiLabel(app, "0.0 s", 28, 148, 200, 22);
+let levelLabel = uiLabel(app, "level 0%", 220, 148, 200, 22);
+
+let startButton = desktop.primaryButton(app, "Start", 28, 190, 150, 38);
+let stopButton = desktop.secondaryButton(app, "Stop & save", 192, 190, 160, 38);
+let status = desktop.status(app, "Ready.", 28, 246, 660);
+
+// Stops the recorder (if any), encodes the clip as WAV and returns nil so the
+// caller can reset its recorder variable.
+function saveRecording(recorder) {
+  if (recorder == nil) {
+    return nil;
+  }
+  let clip = desktop.recordStop(recorder);
+  let path = cwd() + "/recording.wav";
+  writeFile(path, audio.encodeWav(clip));
+  uiSetProgress(meter, 0);
+  uiSetText(status, "Saved " + path + " (" +
+    str(round(audio.duration(clip) * 10) / 10) + " s, peak " +
+    str(round(audio.peak(clip) * 100)) + "%)");
+  return nil;
+}
+
+let recorder = nil;
+let ticker = desktop.timer(app, 1, 60);
+
+desktop.run(app, function(event) {
+  if (event.type == "timer" and event.key == ticker.id) {
+    if (recorder != nil) {
+      let state = desktop.recordState(recorder);
+      uiSetProgress(meter, state.level * 100);
+      uiSetText(timeLabel, str(round(state.seconds * 10) / 10) + " s / " +
+        str(round(state.capacity)) + " s");
+      uiSetText(levelLabel, "level " + str(round(state.level * 100)) + "%");
+      if (state.done) {
+        recorder = saveRecording(recorder);
+      }
+    }
+  } else if (event.type == "click" and event.control == startButton) {
+    if (recorder == nil) {
+      recorder = desktop.recordStart({seconds: 10, sampleRate: 22050, channels: 1});
+      uiSetText(status, "Recording...");
+    }
+  } else if (event.type == "click" and event.control == stopButton) {
+    recorder = saveRecording(recorder);
+  } else if (event.type == "key" and event.key == 27) {
+    if (recorder != nil) {
+      desktop.recordCancel(recorder);
+    }
+    return false;
+  }
+  return true;
+});

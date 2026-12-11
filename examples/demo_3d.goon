@@ -1,0 +1,52 @@
+// 3D demo: a rotating cube, sphere and torus over a floor grid.
+//
+//   goon demo_3d.goon
+//
+// Controls: arrows or WASD orbit, mouse wheel zooms, close the window to exit.
+// Pass --bmp to render a single frame to demo_3d.bmp instead of opening a
+// window (useful on a server or in a script).
+
+let d = import("3d");
+
+let scope = d.scene([
+  d.object(d.cube(1.6), d.vec(0, 0, 0), d.vec(0.35, 0.6, 0), d.vec(1, 1, 1),
+    d.color(200, 240, 74)),
+  d.object(d.sphere(0.9, 16, 10), d.vec(2.5, 0.3, 0), d.vec(0, 0, 0),
+    d.vec(1, 1, 1), d.color(90, 170, 255)),
+  d.object(d.torus(0.8, 0.32, 22, 12), d.vec(-2.5, 0.3, 0), d.vec(1.1, 0, 0.2),
+    d.vec(1, 1, 1), d.color(255, 120, 180)),
+  d.object(d.pyramid(1.2, 1.4), d.vec(0, -0.1, 2.6), d.vec(0, 0.2, 0),
+    d.vec(1, 1, 1), d.color(255, 190, 70)),
+  d.object(d.plane(14, 14), d.vec(0, -1.4, 0), d.vec(0, 0, 0), d.vec(1, 1, 1),
+    d.color(34, 40, 52)),
+]);
+
+let cam = d.camera(d.vec(4.5, 3.4, 7.5), d.vec(0, 0, 0), d.vec(0, 1, 0),
+  55, 0.1, 200);
+
+let renderOptions = {
+  background: [12, 14, 20],
+  light: [-0.5, 0.95, 0.6],
+  ambient: 0.3,
+};
+
+let headless = false;
+for arg in args() {
+  if (str(arg) == "--bmp") { headless = true; }
+}
+
+if (headless) {
+  let count = d.renderBmp("demo_3d.bmp", scope, cam, 800, 600, renderOptions);
+  print("rendered " + str(count) + " triangles to demo_3d.bmp");
+} else {
+  d.show(scope, {
+    title: "GOON 3D - cube / sphere / torus / pyramid",
+    width: 900,
+    height: 640,
+    fps: 60,
+    camera: cam,
+    spin: true,
+    spinSpeed: 0.6,
+    render: renderOptions,
+  });
+}

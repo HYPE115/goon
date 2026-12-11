@@ -1,0 +1,120 @@
+// Electron-style demo: the UI is HTML/CSS/JS, GOON is the native backend.
+//
+//   goon examples/demo_electron.goon
+//
+// desktop.browser() opens a native window whose content is a webview with a
+// two-way bridge:
+//   page -> GOON: window.goon.send(channel, data)
+//                 window.goon.invoke(channel, data, callback)
+//   GOON -> page: desktop.webSend(view, channel, data)
+//                 desktop.webRun(host, handler) drives the event loop.
+//
+// The page asks GOON for hardware data, the clipboard and a file dialog, while
+// GOON pushes the clock and log lines into the page.
+
+let desktop = import("desktop");
+
+let page = '<!doctype html><html><head><title>GOON + HTML</title><style>' +
+  'html,body{margin:0;height:100%;overflow:hidden;font-family:"Segoe UI",sans-serif;background:#0B0D12;color:#F3F4F6}' +
+  'header{padding:22px 28px;background:linear-gradient(135deg,#1D4ED8,#7C3AED)}' +
+  'h1{margin:0;font-size:23px;letter-spacing:-0.4px}' +
+  'header p{margin:5px 0 0;font-size:13px;color:#DBEAFE}' +
+  '.grid{display:flex;gap:12px;padding:18px 28px}' +
+  '.card{flex:1;background:#171A21;border:1px solid #262B35;border-radius:12px;padding:14px 16px;min-width:0}' +
+  '.label{font-size:11px;letter-spacing:1px;text-transform:uppercase;color:#9CA3AF}' +
+  '.value{margin-top:4px;font-size:19px;font-weight:600;color:#5B8CFF;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+  '.row{display:flex;gap:10px;padding:0 28px 14px;flex-wrap:wrap}' +
+  'button{border:0;border-radius:9px;padding:9px 14px;font-weight:600;font-size:13px;cursor:pointer;background:#5B8CFF;color:#07101F}' +
+  'button.ghost{background:#171A21;color:#F3F4F6;border:1px solid #2A2F3A}' +
+  '#log{height:220px;margin:0 28px;padding:14px 16px;overflow:auto;background:#12151C;border:1px solid #262B35;border-radius:10px;font-family:Consolas,monospace;font-size:12px;color:#C7CBD4}' +
+  '#log div{padding:2px 0;border-bottom:1px solid #1B1F28}' +
+  '</style></head><body>' +
+  '<header><h1>GOON + HTML</h1><p>Native window, web page, two-way bridge.</p></header>' +
+  '<div class="grid">' +
+  '<div class="card"><div class="label">CPU</div><div class="value" id="cpu">-</div></div>' +
+  '<div class="card"><div class="label">Cores</div><div class="value" id="cores">-</div></div>' +
+  '<div class="card"><div class="label">Memory</div><div class="value" id="memory">-</div></div>' +
+  '<div class="card"><div class="label">GOON clock</div><div class="value" id="clock">-</div></div>' +
+  '</div>' +
+  '<div class="row">' +
+  '<button onclick="askHardware()">Read hardware</button>' +
+  '<button class="ghost" onclick="pasteClipboard()">Paste clipboard</button>' +
+  '<button class="ghost" onclick="pickFile()">Open file...</button>' +
+  '<button class="ghost" onclick="goon.send(&quot;close&quot;, null)">Close window</button>' +
+  '</div>' +
+  '<div id="log"></div>' +
+  '<script>' +
+  'function log(line) {' +
+  '  var el = document.getElementById("log");' +
+  '  var row = document.createElement("div");' +
+  '  row.textContent = line;' +
+  '  el.insertBefore(row, el.firstChild);' +
+  '}' +
+  'function show(stats) {' +
+  '  document.getElementById("cpu").textContent = stats.cpu;' +
+  '  document.getElementById("cores").textContent = stats.cores;' +
+  '  document.getElementById("memory").textContent = stats.memory;' +
+  '}' +
+  'function askHardware() {' +
+  '  goon.invoke("hardware", null, function (stats) {' +
+  '    show(stats);' +
+  '    log("hardware: " + stats.cpu + " (" + stats.cores + " cores, " + stats.memory + ")");' +
+  '  });' +
+  '}' +
+  'function pasteClipboard() {' +
+  '  goon.invoke("clipboard", null, function (text) { log("clipboard: " + text); });' +
+  '}' +
+  'function pickFile() {' +
+  '  goon.invoke("pickFile", null, function (path) { log("file: " + path); });' +
+  '}' +
+  'goon.on("stats", show);' +
+  'goon.on("clock", function (seconds) { document.getElementById("clock").textContent = seconds + " s"; });' +
+  'goon.on("log", function (line) { log(line); });' +
+  '</script></body></html>';
+
+let host = desktop.browser("GOON + HTML", 940, 660, {
+  html: page,
+  pageBackground: "#0B0D12",
+});
+
+function stats() {
+  let info = hardware();
+  return {
+    cpu: info.cpu.name,
+    cores: info.cpu.cores,
+    memory: str(round(info.memory.total / 1073741824)) + " GiB",
+  };
+}
+
+let lastClock = nil;
+
+desktop.webRun(host, function(event) {
+  if (event.type == "ready") {
+    desktop.webSend(host.view, "stats", stats());
+    desktop.webSend(host.view, "log", "bridge ready: " + event.url);
+  } else if (event.type == "tick") {
+    let now = round(clock() * 10) / 10;
+    if (now != lastClock) {
+      lastClock = now;
+      desktop.webSend(host.view, "clock", now);
+    }
+  } else if (event.type == "message") {
+    if (event.channel == "hardware") {
+      return stats();
+    }
+    if (event.channel == "clipboard") {
+      return desktop.paste();
+    }
+    if (event.channel == "pickFile") {
+      let path = desktop.pickFile(host.app, "Open a file", "All files|*.*");
+      if (path != nil) {
+        desktop.webSend(host.view, "log", "picked " + path);
+      }
+      return path;
+    }
+    if (event.channel == "close") {
+      desktop.close(host.app);
+    }
+  }
+  return nil;
+});

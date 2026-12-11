@@ -1,0 +1,107 @@
+// Embedded webview demo: an HTML dashboard inside a native GOON window.
+//
+//   goon examples/demo_desktop.goon
+//
+// GOON owns the window and its widgets, the webview renders HTML/CSS/JS, and
+// the two sides talk through webviewEval: buttons call JavaScript, and the
+// polling timer waits for the page to finish loading.
+//
+// The webview uses the browser engine built into Windows (MSHTML in IE11
+// mode), so no runtime has to be installed. On other platforms the module
+// reports that the UI is unavailable.
+
+let desktop = import("desktop");
+
+let page = "<!doctype html><html><head><title>GOON metrics</title><style>" +
+  "html,body{margin:0;height:100%;overflow:hidden;font-family:'Segoe UI',sans-serif;background:#0B0D12;color:#F3F4F6}" +
+  ".hero{padding:26px 30px;background:linear-gradient(135deg,#1D4ED8,#7C3AED)}" +
+  "h1{margin:0;font-size:26px;letter-spacing:-0.5px}" +
+  ".sub{margin:6px 0 0;color:#DBEAFE;font-size:13px}" +
+  ".grid{display:flex;gap:12px;padding:20px 30px}" +
+  ".card{flex:1;background:#171A21;border:1px solid #262B35;border-radius:12px;padding:16px}" +
+  ".n{font-size:30px;font-weight:700;color:#5B8CFF}" +
+  ".l{font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:1px;margin-top:2px}" +
+  ".bar{height:8px;margin:0 30px;background:#171A21;border-radius:6px;overflow:hidden}" +
+  ".bar span{display:block;height:100%;width:62%;background:linear-gradient(90deg,#5B8CFF,#A78BFA)}" +
+  ".log{margin:22px 30px;padding:14px 16px;background:#12151C;border:1px solid #262B35;border-radius:10px;font-size:13px;color:#C7CBD4}" +
+  ".dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#F59E0B;margin-right:8px}" +
+  ".dot.ready{background:#22C55E}" +
+  "</style></head><body>" +
+  "<div class=\"hero\"><h1>Live dashboard</h1>" +
+  "<p class=\"sub\">HTML rendered by the GOON desktop webview.</p></div>" +
+  "<div class=\"grid\">" +
+  "<div class=\"card\"><div class=\"n\" id=\"score\">42</div><div class=\"l\">Score</div></div>" +
+  "<div class=\"card\"><div class=\"n\" id=\"clicks\">0</div><div class=\"l\">Updates</div></div>" +
+  "<div class=\"card\"><div class=\"n\">2 ms</div><div class=\"l\">Latency</div></div>" +
+  "</div>" +
+  "<div class=\"bar\"><span id=\"fill\"></span></div>" +
+  "<div class=\"log\"><span class=\"dot\" id=\"dot\"></span><span id=\"message\">Waiting for GOON...</span></div>" +
+  "<script>" +
+  "var updates = 0;" +
+  "function setScore(value) {" +
+  "  document.getElementById('score').textContent = value;" +
+  "  updates = updates + 1;" +
+  "  document.getElementById('clicks').textContent = updates;" +
+  "  document.getElementById('fill').style.width = Math.min(100, value) + '%';" +
+  "  document.getElementById('message').textContent = 'GOON set the score to ' + value + ' at ' + new Date().toLocaleTimeString();" +
+  "  document.getElementById('dot').className = 'dot ready';" +
+  "  return value;" +
+  "}" +
+  "function ready() {" +
+  "  document.getElementById('dot').className = 'dot ready';" +
+  "  document.getElementById('message').textContent = 'Page ready: buttons on the left drive this HTML.';" +
+  "  return document.title;" +
+  "}" +
+  "</script></body></html>";
+
+let app = desktop.app("GOON desktop webview", 980, 640, {dark: true});
+
+let heading = uiLabel(app, "Window controls", 26, 24, 300, 26);
+uiSetFont(heading, "Segoe UI", 15, true, false);
+desktop.status(app, "Native widgets on the left, HTML on the right.",
+  26, 52, 290);
+
+let view = desktop.webview(app, 350, 24, 600, 580, {
+  html: page,
+  base: cwd(),
+  background: "#0B0D12",
+});
+
+let score = 42;
+let bump = desktop.primaryButton(app, "Score +10", 26, 110, 150, 36);
+let lower = desktop.secondaryButton(app, "Score -10", 190, 110, 150, 36);
+let reset = desktop.ghostButton(app, "Reset", 26, 160, 150, 36);
+let reload = desktop.ghostButton(app, "Reload page", 190, 160, 150, 36);
+let status = desktop.status(app, "Loading page...", 26, 214, 300);
+
+let ticker = desktop.timer(app, 1, 150);
+
+desktop.run(app, function(event) {
+  if (event.type == "timer" and event.key == ticker.id) {
+    let state = desktop.webviewState(view);
+    if (state.ready) {
+      desktop.webviewEval(view, "ready()");
+      uiSetText(status, "Loaded: " + state.title);
+      ticker.stop();
+    }
+  } else if (event.type == "click" and event.control == bump) {
+    score = score + 10;
+    uiSetText(status, "Score " + str(score) + " -> HTML");
+    desktop.webviewEval(view, "setScore(" + str(score) + ")");
+  } else if (event.type == "click" and event.control == lower) {
+    score = score - 10;
+    uiSetText(status, "Score " + str(score) + " -> HTML");
+    desktop.webviewEval(view, "setScore(" + str(score) + ")");
+  } else if (event.type == "click" and event.control == reset) {
+    score = 0;
+    uiSetText(status, "Reset");
+    desktop.webviewEval(view, "setScore(0)");
+  } else if (event.type == "click" and event.control == reload) {
+    desktop.webviewReload(view);
+    uiSetText(status, "Reloading...");
+  } else if (event.type == "key" and event.key == 27) {
+    return false;
+  }
+  return true;
+});
+

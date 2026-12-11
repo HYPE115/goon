@@ -14,6 +14,8 @@
 // These are thin wrappers around the native ui* builtins (Windows only), so a
 // desktop app stays ordinary GOON: no extra runtime is needed.
 
+let _game = import("game");
+
 function _option(options, name, fallback) {
   if (options == nil or not has(options, name) or options[name] == nil) {
     return fallback;
@@ -126,7 +128,7 @@ function close(window) {
 function center(window, width, height) {
   let size = uiScreenSize();
   let spot = centered(size.width, size.height, width, height);
-  uiMove(window, spot[0], spot[1]);
+  uiMove(window, spot[0], spot[1], width, height);
 }
 
 // Runs the event loop: handler(event) returns false to close.
@@ -188,5 +190,594 @@ function ghostButton(window, label, x, y, width, height) {
 function status(window, message, x, y, width) {
   let label = uiLabel(window, message, x, y, width, 20);
   uiStyle(label, {foreground: "#9CA3AF"});
+  return label;
+}
+
+// A labelled checkbox.
+function checkbox(window, label, checked, x, y, width, height) {
+  return uiCheckbox(window, label, checked, x, y, width, height);
+}
+
+// A progress bar (set it with uiSetProgress).
+function progress(window, x, y, width, height) {
+  return uiProgress(window, x, y, width, height);
+}
+
+// A multi-line text area.
+function textArea(window, text, x, y, width, height) {
+  return uiText(window, text, x, y, width, height);
+}
+
+// A small accent pill.
+function badge(window, message, x, y, width) {
+  let label = uiLabel(window, message, x, y, width, 20);
+  uiStyle(label, {variant: "primary", radius: 10});
+  return label;
+}
+
+// A one-pixel horizontal separator.
+function separator(window, x, y, width) {
+  let line = uiPanel(window, "", x, y, width, 1);
+  uiStyle(line, {background: "#262B35"});
+  return line;
+}
+
+// ------------------------------- webview ----------------------------------
+
+// An embedded browser panel (Windows uses the built-in MSHTML engine). Options:
+//   url:        page to load (URL, "example.com" or a file path)
+//   file:       local HTML file to open
+//   html:       HTML string to display instead of a URL
+//   base:       folder or URL that resolves relative links and assets in html
+//   background: page color before content loads ("#FFFFFF")
+//
+//   let view = desktop.webview(app, 260, 20, 440, 320, {html: page});
+//   desktop.webviewEval(view, "document.title");
+//
+// Resize it with uiMove like any widget, and remove it with webviewClose (or
+// uiClose). Relative links in `html` resolve against `base`, for example
+// scriptRoot() or a docs folder.
+function webview(window, x, y, width, height, options) {
+  let view = uiWebview(window, x, y, width, height,
+    _option(options, "background", "#FFFFFF"));
+  let html = _option(options, "html", nil);
+  let url = _option(options, "url", nil);
+  let file = _option(options, "file", nil);
+  if (html != nil) {
+    uiWebviewHtml(view, html, _option(options, "base", nil));
+  } else if (url != nil) {
+    uiWebviewNavigate(view, url);
+  } else if (file != nil) {
+    uiWebviewNavigate(view, file);
+  }
+  return view;
+}
+
+// Loads a URL, a host name ("example.com") or a file path.
+function webviewNavigate(view, target) {
+  uiWebviewNavigate(view, target);
+}
+
+// Replaces the page with an HTML string. `base` (a folder or URL) resolves
+// relative links and assets; pass nil for none.
+function webviewHtml(view, html, base) {
+  uiWebviewHtml(view, html, base);
+}
+
+// Runs JavaScript in the page and returns the result as text. It returns nil
+// while the document is still loading; wrap expressions in JSON.stringify to
+// move structured data.
+function webviewEval(view, script) {
+  return uiWebviewEval(view, script);
+}
+
+// The current page: {url, title, ready}. Poll it from a UI timer to react when
+// a page finishes loading:
+//
+//   let ticker = desktop.timer(app, 7, 150);
+//   desktop.run(app, function(event) {
+//     if (event.type == "timer" and event.key == ticker.id) {
+//       let page = desktop.webviewState(view);
+//       if (page.ready) { ticker.stop(); desktop.webviewEval(view, "init()"); }
+//     }
+//     return true;
+//   });
+function webviewState(view) {
+  return {
+    url: uiWebviewUrl(view),
+    title: uiWebviewTitle(view),
+    ready: uiWebviewReady(view),
+  };
+}
+
+function webviewUrl(view) { return uiWebviewUrl(view); }
+function webviewTitle(view) { return uiWebviewTitle(view); }
+function webviewReady(view) { return uiWebviewReady(view); }
+function webviewReload(view) { uiWebviewReload(view); }
+function webviewBack(view) { uiWebviewBack(view); }
+function webviewForward(view) { uiWebviewForward(view); }
+function webviewStop(view) { uiWebviewStop(view); }
+function webviewFocus(view) { uiWebviewFocus(view); }
+function webviewClose(view) { uiClose(view); }
+
+// ------------------------------ microphone --------------------------------
+
+// Capture devices reported by the system: a list of
+// {id, name, direction, role, kind, channels, formats, ...} maps.
+//   let mics = desktop.microphone();
+//   let device = mics[0].id;
+function microphone() {
+  return micDevices();
+}
+
+// Starts recording 16-bit PCM from a microphone and returns a recorder
+// handle. Options:
+//   sampleRate: 8000..192000 (default 44100)
+//   channels:   1..8 (default 1)
+//   seconds:    buffer length, 1..600 (default 10)
+//   device:     index from microphone() (default: system device)
+//
+//   let rec = desktop.recordStart({seconds: 5});
+//   let rec = desktop.recordStart(nil);   // 44.1 kHz mono, 10 s buffer
+//   let clip = desktop.recordStop(rec);   // {sampleRate, channels, bits, samples}
+//   writeFile("voice.wav", audio.encodeWav(clip));
+function recordStart(options) {
+  return micStart(options);
+}
+
+// Stops the recorder and returns the captured audio as a clip, ready for the
+// audio module.
+function recordStop(recorder) {
+  return micStop(recorder);
+}
+
+// Peak amplitude (0..1) captured so far, for a level meter.
+function recordLevel(recorder) {
+  return micLevel(recorder);
+}
+
+// Seconds captured so far.
+function recordTime(recorder) {
+  return micTime(recorder);
+}
+
+// {recording, done, seconds, level, sampleRate, channels, capacity}: poll it
+// from a UI timer and stop when `done` is true or the buffer is full.
+function recordState(recorder) {
+  return micState(recorder);
+}
+
+// Stops the recorder and throws the audio away.
+function recordCancel(recorder) {
+  micCancel(recorder);
+}
+
+// ------------------------------- web apps ---------------------------------
+
+// The page-side half of the bridge. It defines window.goon:
+//   goon.send(channel, data)              send a message to GOON
+//   goon.invoke(channel, data, callback)  send one and receive a reply
+//   goon.on(channel, listener)            react to webSend()
+// window.__goon_receive(channel, data) and window.__goon_reply(id, value) are
+// used by the GOON side; messages are queued until webPoll drains them.
+let _BRIDGE_SCRIPT =
+  '(function () {' +
+  ' if (window.goon && window.goon.__bridge) { return; }' +
+  ' var outbox = [];' +
+  ' var pending = {};' +
+  ' var listeners = {};' +
+  ' var sequence = 0;' +
+  ' function clean(value) { if (value === undefined) { return null; } return value; }' +
+  ' function notify(channel, data) {' +
+  '  var listener = listeners[channel];' +
+  '  if (typeof listener === "function") { listener(data); }' +
+  '  try {' +
+  '   var event = document.createEvent("CustomEvent");' +
+  '   event.initCustomEvent("goon:" + channel, false, false, data);' +
+  '   window.dispatchEvent(event);' +
+  '  } catch (error) {}' +
+  ' }' +
+  ' var bridge = {' +
+  '  __bridge: true,' +
+  '  send: function (channel, data) {' +
+  '   outbox.push({channel: String(channel), data: clean(data)});' +
+  '  },' +
+  '  invoke: function (channel, data, callback) {' +
+  '   sequence = sequence + 1;' +
+  '   if (typeof callback === "function") { pending[sequence] = callback; }' +
+  '   outbox.push({id: sequence, channel: String(channel), data: clean(data)});' +
+  '   return sequence;' +
+  '  },' +
+  '  on: function (channel, listener) { listeners[String(channel)] = listener; },' +
+  '  receive: notify' +
+  ' };' +
+  ' window.goon = bridge;' +
+  ' window.__goon_outbox = outbox;' +
+  ' window.__goon_receive = notify;' +
+  ' window.__goon_reply = function (id, value) {' +
+  '  var callback = pending[id];' +
+  '  if (typeof callback === "function") { delete pending[id]; callback(value); }' +
+  ' };' +
+  ' window.__goon_flush = function () {' +
+  '  if (outbox.length === 0) { return; }' +
+  '  if (window.console && console.log) {' +
+  '   console.log("__goon_poll__" + JSON.stringify(outbox.splice(0, outbox.length)));' +
+  '  }' +
+  ' };' +
+  '})();';
+
+// The bridge script, for pages you load yourself with webview().
+function bridgeScript() {
+  return _BRIDGE_SCRIPT;
+}
+
+// Inserts the bridge into an HTML string (after <head>, or at the start).
+// browser() does this automatically; use it when you create the webview
+// yourself:
+//   let view = desktop.webview(app, 0, 0, 800, 600,
+//     {html: desktop.bridgeHtml(page)});
+function bridgeHtml(html) {
+  let script = "<script>" + _BRIDGE_SCRIPT + "</script>";
+  let head = indexOf(lower(html), "<head");
+  if (head >= 0) {
+    let close = indexOf(slice(html, head, len(html)), ">");
+    if (close >= 0) {
+      let at = head + close + 1;
+      return slice(html, 0, at) + script + slice(html, at, len(html));
+    }
+  }
+  return script + html;
+}
+
+// Sends an event to the page: goon.on(channel, ...) listeners and a
+// "goon:<channel>" CustomEvent both receive `data`.
+function webSend(view, channel, data) {
+  let payload = "null";
+  if (data != nil) {
+    payload = jsonStringify(data);
+    if (payload == nil) {
+      payload = "null";
+    }
+  }
+  uiWebviewEval(view,
+    "window.__goon_receive && window.__goon_receive(" +
+    jsonStringify(channel) + ", " + payload + ")");
+  return nil;
+}
+
+// Answers a goon.invoke() call; webRun does this with the handler's return.
+function webReply(view, id, value) {
+  let payload = "null";
+  if (value != nil) {
+    payload = jsonStringify(value);
+    if (payload == nil) {
+      payload = "null";
+    }
+  }
+  uiWebviewEval(view,
+    "window.__goon_reply && window.__goon_reply(" + str(id) + ", " + payload + ")");
+  return nil;
+}
+
+// Drains the page's outbox: a list of {type: "message", id, channel, data}
+// maps (id is nil for goon.send). Returns [] while the page is loading.
+//
+// Under CEF script results cannot be read synchronously, so the bridge moves
+// its queue to the console (one tick behind) and uiWebviewMessages collects it;
+// MSHTML reads the queue with eval.
+function webPoll(view) {
+  let queued = uiWebviewMessages(view);
+  if (queued != nil) {
+    let events = [];
+    for raw in queued {
+      let messages = jsonParse(raw);
+      if (messages != nil) {
+        for message in messages {
+          push(events, {
+            type: "message",
+            id: message.id,
+            channel: message.channel,
+            data: message.data,
+          });
+        }
+      }
+    }
+    return events;
+  }
+  let raw = uiWebviewEval(view,
+    "window.__goon_outbox ? JSON.stringify(window.__goon_outbox.splice(0, window.__goon_outbox.length)) : '[]'");
+  if (raw == nil) {
+    return [];
+  }
+  let messages = jsonParse(raw);
+  if (messages == nil) {
+    return [];
+  }
+  let events = [];
+  for message in messages {
+    push(events, {
+      type: "message",
+      id: message.id,
+      channel: message.channel,
+      data: message.data,
+    });
+  }
+  return events;
+}
+
+// Creates a browser-style window: a GOON window whose content is a webview,
+// the way Electron's BrowserWindow hosts a page. Options are app() theme keys
+// plus:
+//   html, url, file: what to load (a blank page otherwise)
+//   base:            folder or URL resolving relative links in html
+//   pageBackground:  page color (defaults to the window background)
+//   bridge:          inject window.goon (default true)
+//   titlebarHeight:  custom title bar height (default 38)
+//
+// It returns {app, view, titlebar, width, height}; hand it to webRun().
+function browser(title, width, height, options) {
+  let window = app(title, width, height, options);
+  let bar = 0;
+  if (_option(options, "frameless", true) and _option(options, "titlebar", true)) {
+    bar = _option(options, "titlebarHeight", 38);
+  }
+  let html = _option(options, "html", nil);
+  if (html != nil and _option(options, "bridge", true)) {
+    html = bridgeHtml(html);
+  }
+  // The frameless window keeps an invisible resize border, so its client
+  // area is a little larger than the requested size; measure it.
+  let size = uiContentSize(window);
+  let view = webview(window, 0, bar, size.width, max(1, size.height - bar), {
+    html: html,
+    url: _option(options, "url", nil),
+    file: _option(options, "file", nil),
+    base: _option(options, "base", nil),
+    background: _option(options, "pageBackground",
+      _option(options, "background", "#0F1115")),
+  });
+  return {app: window, view: view, titlebar: bar, width: size.width, height: size.height};
+}
+
+let _WEB_TIMER = 7919;
+
+// Runs a browser() window and exchanges messages with its page. The handler
+// receives:
+//   {type: "ready", url}         the page loaded (and the bridge is installed)
+//   {type: "message", id, channel, data}   goon.send() or goon.invoke()
+//   {type: "tick"}               about every 60 ms, for pushing updates
+// For a message with an id, the handler's return value is sent back to the
+// page's invoke callback. The loop also keeps the webview sized to the window.
+//
+//   desktop.webRun(host, function(event) {
+//     if (event.type == "message" and event.channel == "paste") {
+//       return desktop.paste();
+//     }
+//     return nil;
+//   });
+function webRun(host, handler) {
+  let view = host.view;
+  let window = host.app;
+  let bar = host.titlebar;
+  let ready = false;
+  let url = nil;
+  let ticker = timer(window, _WEB_TIMER, 60);
+  run(window, function(event) {
+    if (event.type == "resize") {
+      uiMove(view, 0, 0, event.width, max(1, event.height - bar));
+      return true;
+    }
+    if (event.type != "timer" or event.key != ticker.id) {
+      return true;
+    }
+    let current = uiWebviewUrl(view);
+    if (current != url) {
+      url = current;
+      ready = false;
+    }
+    if (not ready and uiWebviewReady(view)) {
+      uiWebviewEval(view, _BRIDGE_SCRIPT);
+      ready = true;
+      handler({type: "ready", url: url});
+    }
+    if (ready) {
+      for message in webPoll(view) {
+        let reply = handler(message);
+        if (message.id != nil) {
+          webReply(view, message.id, reply);
+        }
+      }
+    }
+    handler({type: "tick"});
+    return true;
+  });
+}
+
+// -------------------------------- layout ----------------------------------
+
+// A vertical layout cursor. `next(height)` returns the current y and advances
+// past the widget plus the gap:
+//   let column = desktop.column(24, 24, 320, 10);
+//   let title = desktop.field(app, "Title", column.x, column.next(48), column.width);
+function column(x, y, width, gap) {
+  let state = {x: x, y: y, width: width, gap: gap};
+  state.next = function(height) {
+    let top = state.y;
+    state.y += height + state.gap;
+    return top;
+  };
+  return state;
+}
+
+// A horizontal layout cursor: `next(width)` returns the current x.
+function row(x, y, height, gap) {
+  let state = {x: x, y: y, height: height, gap: gap};
+  state.next = function(width) {
+    let left = state.x;
+    state.x += width + state.gap;
+    return left;
+  };
+  return state;
+}
+
+// -------------------------------- effects ---------------------------------
+
+// An animator drives timer-based effects inside an app's event loop. Create
+// one per window, call tick(event) at the top of the run handler, and start
+// effects with add() or the helpers below.
+//
+//   let anim = desktop.animator(app);
+//   desktop.run(app, function(event) {
+//     anim.tick(event);
+//     return true;
+//   });
+function animator(window) {
+  let state = {window: window, items: [], nextId: 1};
+  // Config: duration (ms, 300), fps (60), easing (function, easeOutQuad),
+  // onFrame(t), onDone().
+  state.add = function(config) {
+    let id = state.nextId;
+    state.nextId += 1;
+    let item = {
+      id: 1000 + id,
+      start: clock(),
+      duration: max(1, _option(config, "duration", 300)),
+      easing: _option(config, "easing", _game.easeOutQuad),
+      onFrame: _option(config, "onFrame", nil),
+      onDone: _option(config, "onDone", nil),
+      stopped: false,
+    };
+    push(state.items, item);
+    let interval = max(1, int(1000 / _option(config, "fps", 60)));
+    uiSetTimer(window, item.id, interval);
+    return {
+      id: item.id,
+      stop: function() {
+        item.stopped = true;
+        uiStopTimer(window, item.id);
+      },
+    };
+  };
+  state.tick = function(event) {
+    if (event.type != "timer") {
+      return false;
+    }
+    let remaining = [];
+    for item in state.items {
+      if (item.stopped) {
+        continue;
+      }
+      let elapsed = clock() - item.start;
+      let t = elapsed / item.duration;
+      if (t > 1) { t = 1; }
+      if (item.onFrame != nil) {
+        item.onFrame(item.easing(t));
+      }
+      if (t >= 1) {
+        uiStopTimer(window, item.id);
+        if (item.onDone != nil) {
+          item.onDone();
+        }
+      } else {
+        push(remaining, item);
+      }
+    }
+    state.items = remaining;
+    return true;
+  };
+  state.stopAll = function() {
+    for item in state.items {
+      uiStopTimer(window, item.id);
+    }
+    state.items = [];
+  };
+  return state;
+}
+
+// Slides a window in from off-screen to its centered position.
+// Options: duration, easing, fromX, fromY, onDone.
+function slideIn(anim, window, width, height, options) {
+  let screen = uiScreenSize();
+  let target = centered(screen.width, screen.height, width, height);
+  let fromX = _option(options, "fromX", target[0]);
+  let fromY = _option(options, "fromY", screen.height);
+  return anim.add({
+    duration: _option(options, "duration", 320),
+    easing: _option(options, "easing", _game.easeOutCubic),
+    onFrame: function(t) {
+      uiMove(window, int(fromX + (target[0] - fromX) * t),
+        int(fromY + (target[1] - fromY) * t), width, height);
+    },
+    onDone: _option(options, "onDone", nil),
+  });
+}
+
+// Animates a progress bar from `from` to `to` (0 to 100).
+// Options: duration, easing, onDone.
+function progressTo(anim, control, from, to, options) {
+  return anim.add({
+    duration: _option(options, "duration", 600),
+    easing: _option(options, "easing", _game.easeOutCubic),
+    onFrame: function(t) {
+      uiSetProgress(control, int(from + (to - from) * t));
+    },
+    onDone: _option(options, "onDone", nil),
+  });
+}
+
+// Counts a label's number up from `from` to `to`.
+// Options: duration, easing, onDone.
+function countUp(anim, control, from, to, options) {
+  return anim.add({
+    duration: _option(options, "duration", 800),
+    easing: _option(options, "easing", _game.easeOutCubic),
+    onFrame: function(t) {
+      uiSetText(control, str(int(from + (to - from) * t)));
+    },
+    onDone: _option(options, "onDone", nil),
+  });
+}
+
+// Reveals `text` in a control one character at a time.
+// Options: charDelay (ms per character, 30), onDone.
+function typewriter(anim, control, text, options) {
+  let length = len(text);
+  let charDelay = _option(options, "charDelay", 30);
+  return anim.add({
+    duration: max(1, length * charDelay),
+    easing: _game.linear,
+    onFrame: function(t) {
+      let count = int(t * length);
+      if (count < 1) { count = 1; }
+      uiSetText(control, slice(text, 0, count));
+    },
+    onDone: function() {
+      uiSetText(control, text);
+      let done = _option(options, "onDone", nil);
+      if (done != nil) { done(); }
+    },
+  });
+}
+
+// Shows a temporary message near the bottom of the window and hides it after
+// `duration` ms. Returns the label handle.
+// Options: duration (2200), background, foreground.
+function toast(anim, window, message, options) {
+  let size = uiContentSize(window);
+  let width = size.width - 40;
+  if (width < 120) { width = 120; }
+  let label = uiLabel(window, message, 20, size.height - 44, width, 24);
+  uiStyle(label, {
+    background: _option(options, "background", "#171A21"),
+    foreground: _option(options, "foreground", "#F3F4F6"),
+  });
+  anim.add({
+    duration: _option(options, "duration", 2200),
+    easing: _game.linear,
+    onFrame: function(t) {},
+    onDone: function() {
+      uiSetVisible(label, false);
+    },
+  });
   return label;
 }

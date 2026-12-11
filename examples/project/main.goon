@@ -1,0 +1,21 @@
+// A small multi-file project: run it with
+//
+//   goon examples/project/main.goon
+//
+// and build the whole folder with
+//
+//   goon build examples/project
+//
+// The executable bundles every .goon file below the folder, so it keeps
+// working when moved somewhere else.
+
+import {make} from "ui/window";
+import {greet} from "models/user";
+
+let app = make("GOON project");
+print(app.title);
+print(greet("multi-file"));
+
+for page in app.pages {
+  print("- " + page);
+}

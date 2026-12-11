@@ -52,6 +52,9 @@ const WM_NCACTIVATE: u32 = 0x0086;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_COMMAND: u32 = 0x0111;
 const WM_TIMER: u32 = 0x0113;
+/// Timer that wakes the event loop so CEF can process its work; it never
+/// reaches GOON as a timer event.
+const CEF_PUMP_TIMER: usize = 0xC3F;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
@@ -2599,6 +2602,13 @@ unsafe extern "system" fn window_proc(
             DefWindowProcW(hwnd, message, wparam, lparam)
         }
         WM_TIMER => {
+            // CEF needs cef_do_message_loop_work() several times per second;
+            // this timer wakes the loop while it is running. It is not a
+            // user-visible timer event.
+            if loword(wparam) == CEF_PUMP_TIMER as i32 {
+                crate::webview::pump();
+                return 0;
+            }
             let mut event = UiEvent::new(UiEventKind::Timer, hwnd);
             event.key = loword(wparam);
             push_event(hwnd, event);
@@ -2631,6 +2641,7 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_DESTROY => {
+            crate::webview::cleanup_window(hwnd);
             WINDOWS.with(|windows| {
                 windows.borrow_mut().remove(&hwnd);
             });
@@ -3015,6 +3026,74 @@ pub fn add_canvas(
     add_control(ControlKind::Canvas, parent, "", false, x, y, width, height)
 }
 
+// ---------------------------------------------------------------- webview --
+
+pub fn webview(
+    parent: Handle,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    background: u32,
+) -> Result<Handle, String> {
+    crate::webview::create(
+        parent,
+        x,
+        y + content_offset(parent),
+        width,
+        height,
+        background,
+    )
+}
+
+pub fn webview_navigate(handle: Handle, target: &str) -> Result<(), String> {
+    crate::webview::navigate(handle, target)
+}
+
+pub fn webview_html(handle: Handle, html: &str, base: Option<&str>) -> Result<(), String> {
+    crate::webview::set_html(handle, html, base)
+}
+
+pub fn webview_eval(handle: Handle, script: &str) -> Option<String> {
+    crate::webview::eval(handle, script)
+}
+
+pub fn webview_url(handle: Handle) -> Option<String> {
+    crate::webview::url(handle)
+}
+
+pub fn webview_title(handle: Handle) -> Option<String> {
+    crate::webview::title(handle)
+}
+
+pub fn webview_ready(handle: Handle) -> bool {
+    crate::webview::ready(handle)
+}
+
+pub fn webview_reload(handle: Handle) -> Result<(), String> {
+    crate::webview::reload(handle)
+}
+
+pub fn webview_back(handle: Handle) -> Result<(), String> {
+    crate::webview::back(handle)
+}
+
+pub fn webview_forward(handle: Handle) -> Result<(), String> {
+    crate::webview::forward(handle)
+}
+
+pub fn webview_stop(handle: Handle) -> Result<(), String> {
+    crate::webview::stop(handle)
+}
+
+pub fn webview_focus(handle: Handle) {
+    crate::webview::focus(handle)
+}
+
+pub fn webview_messages(handle: Handle) -> Option<Vec<String>> {
+    crate::webview::messages(handle)
+}
+
 fn new_canvas_state(width: i32, height: i32, background: u32) -> Option<CanvasState> {
     let width = width.max(1);
     let height = height.max(1);
@@ -3373,6 +3452,32 @@ pub fn canvas_draw_image(
     height: i32,
 ) -> Result<(), String> {
     let dc = canvas_dc(canvas)?;
+    // GDI+ handles every common format (PNG, JPEG, GIF, BMP, TIFF) and scales
+    // with high-quality interpolation. The old LoadImageW path only reads BMP
+    // and ICO, so it is kept as a fallback for those two.
+    match crate::image::draw_file(dc, path, x, y, width, height) {
+        Ok(()) => {
+            mark_canvas_dirty(canvas);
+            Ok(())
+        }
+        Err(image_error) => match draw_bitmap_file(dc, path, x, y, width, height) {
+            Ok(()) => {
+                mark_canvas_dirty(canvas);
+                Ok(())
+            }
+            Err(_) => Err(image_error),
+        },
+    }
+}
+
+fn draw_bitmap_file(
+    dc: HDC,
+    path: &str,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> Result<(), String> {
     let path = to_wide(path);
     let bitmap = unsafe {
         LoadImageW(
@@ -3438,7 +3543,6 @@ pub fn canvas_draw_image(
         DeleteDC(memory);
         DeleteObject(bitmap);
     }
-    mark_canvas_dirty(canvas);
     Ok(())
 }
 
@@ -3655,7 +3759,8 @@ pub fn set_font(handle: Handle, face: &str, size: i32, bold: bool, italic: bool)
 }
 
 pub fn move_widget(handle: Handle, x: i32, y: i32, width: i32, height: i32) {
-    let is_control = CONTROLS.with(|controls| controls.borrow().contains_key(&handle));
+    let is_control = CONTROLS.with(|controls| controls.borrow().contains_key(&handle))
+        || crate::webview::is_webview(handle);
     let offset = if is_control {
         content_offset(parent_of(handle))
     } else {
@@ -3844,6 +3949,10 @@ pub fn click(handle: Handle) {
 }
 
 pub fn close_window(handle: Handle) {
+    if crate::webview::is_webview(handle) {
+        crate::webview::close(handle);
+        return;
+    }
     if is_window(handle) {
         unsafe {
             DestroyWindow(handle);
@@ -4083,6 +4192,12 @@ where
     if !is_window(hwnd) {
         return Ok(());
     }
+    let pumping = crate::webview::active();
+    if pumping {
+        unsafe {
+            SetTimer(hwnd, CEF_PUMP_TIMER, 10, None);
+        }
+    }
     loop {
         let mut keep_running = true;
         let mut had_event = false;
@@ -4132,6 +4247,11 @@ where
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
+        }
+    }
+    if pumping {
+        unsafe {
+            KillTimer(hwnd, CEF_PUMP_TIMER);
         }
     }
     Ok(())

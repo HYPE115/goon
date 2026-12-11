@@ -1,0 +1,218 @@
+// Web demo: a small landing page built with html + css + js + web.
+//
+//   goon demo_web.goon
+//
+// Writes demo_web/index.html (styles and script inlined). Open it in a
+// browser to see the effects: fade-in hero, reveal-on-scroll cards, pulse
+// badge, shimmer skeleton, hover lift, animated counter and a toast.
+
+let html = import("html");
+let css = import("css");
+let js = import("js");
+let web = import("web");
+let site = import("site");
+
+// --------------------------------- markup ---------------------------------
+
+let body = html.div({class: "wrap"}, [
+  html.header({class: "hero"}, [
+    html.span({class: "badge goon-pulse"}, "GOON"),
+    html.h1({class: "title goon-fade-in"}, "Interfaces that move"),
+    html.p({class: "lede goon-slide-up"},
+      "html + css + js + desktop, without leaving GOON."),
+    html.div({class: "actions"}, [
+      html.button({class: "button", id: "ping"}, "Toast"),
+      html.button({class: "button ghost", id: "theme"}, "Theme"),
+    ]),
+  ]),
+  html.section({class: "cards"}, [
+    html.article({class: "card"}, [
+      html.h2(nil, "Effects"),
+      html.p(nil, "CSS presets, JS animations and desktop timers."),
+    ]),
+    html.article({class: "card"}, [
+      html.h2(nil, "Small"),
+      html.p(nil, "One bundle call inlines the whole page."),
+    ]),
+    html.article({class: "card"}, [
+      html.h2(nil, "Fast"),
+      html.p(nil, "Native string ops keep generation linear."),
+    ]),
+  ]),
+  html.section({class: "panel"}, [
+    html.div({class: "skeleton goon-shimmer"}, ""),
+    html.p({class: "count"}, [
+      "Revealed ",
+      html.strong({id: "count"}, "0"),
+      " nodes",
+    ]),
+  ]),
+  html.footer({class: "footer"}, [
+    html.p(nil, "Built with web.bundle + css effects + js helpers."),
+  ]),
+]);
+
+let toast = html.div({class: "toast", id: "toast"}, "Saved!");
+
+// ---------------------------------- styles --------------------------------
+
+let pageCss = css.reset() +
+  css.variables({
+    bg: "#0B0D12",
+    card: "#151922",
+    ink: "#F3F4F6",
+    muted: "#9CA3AF",
+    accent: "#C8F04A",
+    border: "#252A35",
+  }) +
+  css.rule("body", {
+    background: "var(--bg)",
+    color: "var(--ink)",
+    "font-family": "Segoe UI, system-ui, sans-serif",
+    transition: css.transitionValue(["background", "color"], 250, "ease"),
+  }) +
+  css.rule("body.light", {
+    "--bg": "#F5F7FA",
+    "--card": "#FFFFFF",
+    "--ink": "#0B0D12",
+    "--muted": "#5B6472",
+    "--border": "#DDE3EC",
+  }) +
+  css.rule(".wrap", {padding: "48px", "max-width": "980px", margin: "0 auto"}) +
+  css.rule(".hero", {"text-align": "center", padding: "56px 0 40px"}) +
+  css.rule(".badge", {
+    display: "inline-block",
+    padding: "4px 12px",
+    "border-radius": "999px",
+    background: "var(--accent)",
+    color: "#0B0D12",
+    "font-weight": "700",
+    "font-size": "12px",
+    "letter-spacing": "1px",
+  }) +
+  css.rule(".title", {
+    "font-size": "56px",
+    "font-weight": "800",
+    "letter-spacing": "-1.5px",
+    margin: "18px 0 12px",
+    background: css.gradient(120, ["var(--accent)", "#5B8CFF", "#FF7AB6"]),
+    "-webkit-background-clip": "text",
+    "background-clip": "text",
+    color: "transparent",
+  }) +
+  css.rule(".lede", {color: "var(--muted)", "font-size": "18px"}) +
+  css.rule(".actions", {margin: "26px 0 0", gap: "10px", display: "flex",
+    "justify-content": "center"}) +
+  css.rule(".button", {
+    padding: "10px 18px",
+    border: "0",
+    "border-radius": "10px",
+    background: "var(--accent)",
+    color: "#0B0D12",
+    "font-weight": "700",
+    cursor: "pointer",
+    transition: css.transitionValue(["transform", "box-shadow"], 160, "ease"),
+  }) +
+  css.rule(".button.ghost", {
+    background: "transparent",
+    color: "var(--ink)",
+    border: "1px solid var(--border)",
+  }) +
+  css.hover(".button", {transform: "translateY(-2px)", "box-shadow": css.shadow(3)}) +
+  css.rule(".cards", {display: "grid", "grid-template-columns": "repeat(3, 1fr)",
+    gap: "16px", margin: "20px 0 16px"}) +
+  css.rule(".card", {
+    background: "var(--card)",
+    border: "1px solid var(--border)",
+    "border-radius": "16px",
+    padding: "20px",
+    opacity: 0,
+    transform: "translateY(18px)",
+    transition: css.transitionValue(["opacity", "transform", "border-color"], 500, "ease"),
+  }) +
+  css.rule(".card.visible", {opacity: 1, transform: "translateY(0)"}) +
+  css.hover(".card", {"border-color": "var(--accent)"}) +
+  css.rule(".card h2", {"font-size": "18px", margin: "0 0 8px"}) +
+  css.rule(".card p", {color: "var(--muted)", margin: 0}) +
+  css.rule(".panel", {
+    background: "var(--card)",
+    border: "1px solid var(--border)",
+    "border-radius": "16px",
+    padding: "20px",
+    display: "flex",
+    "align-items": "center",
+    "justify-content": "space-between",
+    gap: "20px",
+  }) +
+  css.rule(".skeleton", {
+    height: "14px",
+    flex: "1",
+    "border-radius": "7px",
+    background: "var(--border)",
+    overflow: "hidden",
+  }) +
+  css.rule(".count", {color: "var(--muted)", margin: 0}) +
+  css.rule(".footer", {
+    "text-align": "center",
+    color: "var(--muted)",
+    padding: "36px 0 8px",
+    "font-size": "13px",
+  }) +
+  css.rule(".toast", {
+    position: "fixed",
+    left: "50%",
+    bottom: "28px",
+    transform: "translateX(-50%) translateY(10px)",
+    background: "var(--accent)",
+    color: "#0B0D12",
+    padding: "10px 18px",
+    "border-radius": "999px",
+    "font-weight": "700",
+    opacity: 0,
+    "pointer-events": "none",
+    transition: css.transitionValue(["opacity", "transform"], 220, "ease"),
+  }) +
+  css.rule(".toast.show", {opacity: 1, transform: "translateX(-50%) translateY(0)"}) +
+  css.mediaMax(720, css.rule(".cards", {"grid-template-columns": "1fr"})) +
+  css.fadeIn({duration: 600}) +
+  css.slideUp({duration: 650, delay: 120}) +
+  css.pulse({duration: 2000}) +
+  css.shimmer(nil);
+
+// ---------------------------------- script --------------------------------
+
+let pageJs = js.onReady(
+  js.reveal(".card", "visible", {threshold: 0.2}) + "\n" +
+  js.onClick("#ping", "function() {\n" +
+    "  var toast = document.querySelector('#toast');\n" +
+    "  toast.classList.add('show');\n" +
+    "  setTimeout(function() { toast.classList.remove('show'); }, 1800);\n" +
+    "}") + "\n" +
+  js.onClick("#theme", "function() { document.body.classList.toggle('light'); }") + "\n" +
+  "var count = 0;\n" +
+  "var label = document.querySelector('#count');\n" +
+  "var timer = setInterval(function() {\n" +
+  "  count += 7;\n" +
+  "  label.textContent = count;\n" +
+  "  if (count >= 126) { clearInterval(timer); }\n" +
+  "}, 24);"
+);
+
+// ---------------------------------- build ---------------------------------
+
+let written = web.build("demo_web", {
+  title: "GOON web demo",
+  lang: "en",
+  head: html.viewport(),
+  html: html.render(body) + html.render(toast),
+  css: pageCss,
+  js: pageJs,
+});
+
+print("wrote " + str(written) + " file(s) to demo_web/index.html");
+
+// Also compile the generated folder into one self-contained GOON program:
+//   goon demo_web.site.goon          serves it
+//   goon demo_web.site.goon --extract out
+let packed = site.pack("demo_web", "demo_web.site.goon", {name: "demo_web.site"});
+print("packed " + str(packed) + " file(s) into demo_web.site.goon");

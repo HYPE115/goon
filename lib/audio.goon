@@ -1,4 +1,4 @@
-// WAV (RIFF) audio encoding and decoding in pure GOON.
+// WAV (RIFF) audio encoding, decoding and clip processing in pure GOON.
 //
 //   let audio = import("audio");
 //
@@ -12,11 +12,14 @@
 //   let loaded = audio.decodeWav(readBytes("tone.wav"));
 //   print(loaded.sampleRate, loaded.channels, loaded.bitsPerSample);
 //   print(audio.duration(loaded));
+//   writeFile("quiet.wav", audio.encodeWav(audio.gain(loaded, 0.5)));
 //
 // Clips are {sampleRate, channels, samples} with interleaved samples
-// normalized to -1..1. encodeWav writes 16-bit PCM; decodeWav reads 8, 16,
-// 24 and 32-bit PCM (unsigned 8-bit, signed little-endian otherwise) and
-// keeps only the audio metadata, skipping other chunks.
+// normalized to -1..1. encodeWav writes 16-bit PCM and encodeWavWith takes
+// {bits} (8, 16, 24 or 32); decodeWav reads PCM 8/16/24/32 and IEEE float
+// 32/64, including WAVE_FORMAT_EXTENSIBLE, and skips other chunks. Clip
+// helpers: gain, normalize, mix, concat, trim, resample, fade, reverse,
+// split, merge, peak and rms.
 
 let _buffer = import("buffer");
 
@@ -89,25 +92,55 @@ function duration(clip) {
   return frames(clip) / clip.sampleRate;
 }
 
-// Encodes a clip as 16-bit PCM WAV.
-function encodeWav(clip) {
+function _u24(value) {
+  return [value % 256, floor(value / 256) % 256, floor(value / 65536) % 256];
+}
+
+// Encodes a clip as PCM WAV. `options` may hold `bits` (8, 16, 24 or 32,
+// default 16).
+function encodeWavWith(clip, options) {
+  let bits = 16;
+  if (options != nil and has(options, "bits")) {
+    bits = int(options.bits);
+  }
+  if (bits != 8 and bits != 16 and bits != 24 and bits != 32) {
+    error("audio: encodeWavWith supports 8, 16, 24 or 32-bit PCM (got " + str(bits) + ")");
+  }
   let channels = int(clip.channels);
   let sampleRate = int(clip.sampleRate);
+  let width = int(bits / 8);
   let data = [];
   for sample in clip.samples {
-    let scaled = round(sample * 32768);
-    if (scaled > 32767) {
-      scaled = 32767;
+    if (bits == 8) {
+      let scaled = round(sample * 128) + 128;
+      if (scaled > 255) {
+        scaled = 255;
+      }
+      if (scaled < 0) {
+        scaled = 0;
+      }
+      push(data, scaled);
+    } else {
+      let limit = pow(2, bits - 1);
+      let scaled = round(sample * limit);
+      if (scaled > limit - 1) {
+        scaled = limit - 1;
+      }
+      if (scaled < -limit) {
+        scaled = -limit;
+      }
+      if (scaled < 0) {
+        scaled += limit * 2;
+      }
+      if (bits == 16) {
+        push(data, scaled % 256);
+        push(data, floor(scaled / 256) % 256);
+      } else if (bits == 24) {
+        _append(data, _u24(scaled));
+      } else {
+        _append(data, _u32(scaled));
+      }
     }
-    if (scaled < -32768) {
-      scaled = -32768;
-    }
-    let value = scaled;
-    if (value < 0) {
-      value += 65536;
-    }
-    push(data, value % 256);
-    push(data, floor(value / 256) % 256);
   }
   let output = [];
   _appendText(output, "RIFF");
@@ -118,13 +151,18 @@ function encodeWav(clip) {
   _append(output, _u16(1));
   _append(output, _u16(channels));
   _append(output, _u32(sampleRate));
-  _append(output, _u32(sampleRate * channels * 2));
-  _append(output, _u16(channels * 2));
-  _append(output, _u16(16));
+  _append(output, _u32(sampleRate * channels * width));
+  _append(output, _u16(channels * width));
+  _append(output, _u16(bits));
   _appendText(output, "data");
   _append(output, _u32(len(data)));
   _append(output, data);
   return output;
+}
+
+// Encodes a clip as 16-bit PCM WAV.
+function encodeWav(clip) {
+  return encodeWavWith(clip, nil);
 }
 
 function _signed16(value) {
@@ -148,7 +186,53 @@ function _signed32(value) {
   return value;
 }
 
-// Decodes a PCM WAV into {sampleRate, channels, bitsPerSample, samples}.
+// IEEE 754 single precision bit pattern -> number.
+function _float32(raw) {
+  let sign = 1;
+  let bits = raw;
+  if (bits >= 2147483648) {
+    sign = -1;
+    bits -= 2147483648;
+  }
+  let exponent = floor(bits / 8388608);
+  let mantissa = bits % 8388608;
+  if (exponent == 0) {
+    return sign * (mantissa / 8388608) * pow(2, -126);
+  }
+  if (exponent == 255) {
+    if (mantissa == 0) {
+      return sign * INFINITY;
+    }
+    return 0; // NaN has no portable representation
+  }
+  return sign * (1 + mantissa / 8388608) * pow(2, exponent - 127);
+}
+
+// IEEE 754 double precision bit pattern (two 32-bit halves) -> number.
+function _float64(low, high) {
+  let sign = 1;
+  let bits = high;
+  if (bits >= 2147483648) {
+    sign = -1;
+    bits -= 2147483648;
+  }
+  let exponent = floor(bits / 1048576);
+  let mantissa = (bits % 1048576) * 4294967296 + low;
+  if (exponent == 0) {
+    return sign * (mantissa / 4503599627370496) * pow(2, -1022);
+  }
+  if (exponent == 2047) {
+    if (mantissa == 0) {
+      return sign * INFINITY;
+    }
+    return 0;
+  }
+  return sign * (1 + mantissa / 4503599627370496) * pow(2, exponent - 1023);
+}
+
+// Decodes a WAV into {sampleRate, channels, bitsPerSample, format, samples}.
+// PCM (8/16/24/32) and IEEE float (32/64) are supported, including
+// WAVE_FORMAT_EXTENSIBLE.
 function decodeWav(value) {
   let data = _bytes(value);
   if (len(data) < 12 or _tag(data, 0) != "RIFF" or _tag(data, 8) != "WAVE") {
@@ -170,6 +254,10 @@ function decodeWav(value) {
       channels = _readU16(data, start + 2);
       sampleRate = _readU32(data, start + 4);
       bits = _readU16(data, start + 14);
+      // WAVE_FORMAT_EXTENSIBLE stores the real format in the sub-format GUID.
+      if (format == 65534 and length >= 40) {
+        format = _readU16(data, start + 24);
+      }
     } else if (kind == "data") {
       dataStart = start;
       dataLength = length;
@@ -179,8 +267,8 @@ function decodeWav(value) {
       position += 1;
     }
   }
-  if (format != 1) {
-    error("audio: only PCM WAV files are supported (format " + str(format) + ")");
+  if (format != 1 and format != 3) {
+    error("audio: unsupported WAV format " + str(format) + " (PCM and IEEE float are supported)");
   }
   if (dataStart < 0) {
     error("audio: WAV has no data chunk");
@@ -188,14 +276,25 @@ function decodeWav(value) {
   if (dataStart + dataLength > len(data)) {
     dataLength = len(data) - dataStart;
   }
-  if (bits != 8 and bits != 16 and bits != 24 and bits != 32) {
+  let isFloat = format == 3;
+  if (isFloat) {
+    if (bits != 32 and bits != 64) {
+      error("audio: unsupported float sample size " + str(bits));
+    }
+  } else if (bits != 8 and bits != 16 and bits != 24 and bits != 32) {
     error("audio: unsupported sample size " + str(bits));
   }
   let width = int(bits / 8);
   let samples = [];
   for i in range(0, int(dataLength / width)) {
     let offset = dataStart + i * width;
-    if (bits == 8) {
+    if (isFloat) {
+      if (bits == 32) {
+        push(samples, _float32(_readU32(data, offset)));
+      } else {
+        push(samples, _float64(_readU32(data, offset), _readU32(data, offset + 4)));
+      }
+    } else if (bits == 8) {
       push(samples, (data[offset] - 128) / 128);
     } else if (bits == 16) {
       push(samples, _signed16(_readU16(data, offset)) / 32768);
@@ -206,10 +305,230 @@ function decodeWav(value) {
       push(samples, _signed32(_readU32(data, offset)) / 2147483648);
     }
   }
+  let formatName = "pcm";
+  if (isFloat) {
+    formatName = "float";
+  }
   return {
     sampleRate: sampleRate,
     channels: channels,
     bitsPerSample: bits,
+    format: formatName,
     samples: samples,
   };
+}
+
+// ----------------------------- Clip processing -----------------------------
+
+// Scales every sample by `factor`.
+function gain(clip, factor) {
+  let samples = [];
+  for sample in clip.samples {
+    push(samples, sample * factor);
+  }
+  return create(clip.sampleRate, clip.channels, samples);
+}
+
+// The largest absolute sample value (0 for silence).
+function peak(clip) {
+  let maximum = 0;
+  for sample in clip.samples {
+    let magnitude = abs(sample);
+    if (magnitude > maximum) {
+      maximum = magnitude;
+    }
+  }
+  return maximum;
+}
+
+// Root mean square level, a loudness measure.
+function rms(clip) {
+  if (len(clip.samples) == 0) {
+    return 0;
+  }
+  let total = 0;
+  for sample in clip.samples {
+    total += sample * sample;
+  }
+  return sqrt(total / len(clip.samples));
+}
+
+// Scales the clip so its loudest sample reaches 1 (a silent clip is
+// returned unchanged).
+function normalize(clip) {
+  let maximum = peak(clip);
+  if (maximum == 0) {
+    return clip;
+  }
+  return gain(clip, 1 / maximum);
+}
+
+// Keeps frames `startFrame` (inclusive) to `endFrame` (exclusive); pass nil
+// as `endFrame` for the end of the clip.
+function trim(clip, startFrame, endFrame) {
+  let channels = int(clip.channels);
+  let total = frames(clip);
+  if (startFrame < 0) {
+    startFrame = 0;
+  }
+  if (endFrame == nil or endFrame > total) {
+    endFrame = total;
+  }
+  if (startFrame > endFrame) {
+    startFrame = endFrame;
+  }
+  let samples = [];
+  for i in range(startFrame * channels, endFrame * channels) {
+    push(samples, clip.samples[i]);
+  }
+  return create(clip.sampleRate, channels, samples);
+}
+
+// Joins clips end to end; they must share a sample rate and channel count.
+function concat(clips) {
+  if (len(clips) == 0) {
+    error("audio: concat needs at least one clip");
+  }
+  let first = clips[0];
+  let samples = [];
+  for clip in clips {
+    if (clip.sampleRate != first.sampleRate or clip.channels != first.channels) {
+      error("audio: concat needs clips with the same sample rate and channels");
+    }
+    _append(samples, clip.samples);
+  }
+  return create(first.sampleRate, first.channels, samples);
+}
+
+// Sums clips of the same length, rate and channels (the result may exceed
+// -1..1; call normalize or gain afterwards).
+function mix(clips) {
+  if (len(clips) == 0) {
+    error("audio: mix needs at least one clip");
+  }
+  let first = clips[0];
+  let channels = int(first.channels);
+  let samples = [];
+  for i in range(0, len(first.samples)) {
+    push(samples, 0);
+  }
+  for clip in clips {
+    if (clip.sampleRate != first.sampleRate or clip.channels != first.channels) {
+      error("audio: mix needs clips with the same sample rate and channels");
+    }
+    let length = min(len(clip.samples), len(samples));
+    for i in range(0, length) {
+      samples[i] += clip.samples[i];
+    }
+  }
+  return create(first.sampleRate, channels, samples);
+}
+
+// Resamples with linear interpolation.
+function resample(clip, newRate) {
+  let channels = int(clip.channels);
+  let oldRate = clip.sampleRate;
+  if (oldRate == newRate or oldRate <= 0 or newRate <= 0) {
+    return clip;
+  }
+  let total = frames(clip);
+  let newFrames = int(round(total * newRate / oldRate));
+  let samples = [];
+  for i in range(0, newFrames) {
+    let position = i * oldRate / newRate;
+    let index = int(floor(position));
+    let fraction = position - index;
+    let next = index + 1;
+    if (index >= total) {
+      index = total - 1;
+    }
+    if (next >= total) {
+      next = total - 1;
+    }
+    for channel in range(0, channels) {
+      let a = clip.samples[index * channels + channel];
+      let b = clip.samples[next * channels + channel];
+      push(samples, a + (b - a) * fraction);
+    }
+  }
+  return create(newRate, channels, samples);
+}
+
+// Linear fade in over `fadeInFrames` and out over `fadeOutFrames` (0 skips
+// either side).
+function fade(clip, fadeInFrames, fadeOutFrames) {
+  let channels = int(clip.channels);
+  let total = frames(clip);
+  let samples = [];
+  for i in range(0, total) {
+    let factor = 1;
+    if (fadeInFrames > 0 and i < fadeInFrames) {
+      factor = i / fadeInFrames;
+    }
+    let fromEnd = total - 1 - i;
+    if (fadeOutFrames > 0 and fromEnd < fadeOutFrames) {
+      let outFactor = fromEnd / fadeOutFrames;
+      if (outFactor < factor) {
+        factor = outFactor;
+      }
+    }
+    for channel in range(0, channels) {
+      push(samples, clip.samples[i * channels + channel] * factor);
+    }
+  }
+  return create(clip.sampleRate, channels, samples);
+}
+
+// Reverses the clip in time, keeping channels together.
+function reverse(clip) {
+  let channels = int(clip.channels);
+  let total = frames(clip);
+  let samples = [];
+  for i in range(1, total + 1) {
+    let frame = total - i;
+    for channel in range(0, channels) {
+      push(samples, clip.samples[frame * channels + channel]);
+    }
+  }
+  return create(clip.sampleRate, channels, samples);
+}
+
+// One mono clip per channel.
+function split(clip) {
+  let channels = int(clip.channels);
+  let total = frames(clip);
+  let tracks = [];
+  for channel in range(0, channels) {
+    let samples = [];
+    for i in range(0, total) {
+      push(samples, clip.samples[i * channels + channel]);
+    }
+    push(tracks, create(clip.sampleRate, 1, samples));
+  }
+  return tracks;
+}
+
+// Interleaves mono clips into one multi-channel clip.
+function merge(clips) {
+  if (len(clips) == 0) {
+    error("audio: merge needs at least one clip");
+  }
+  let first = clips[0];
+  let total = frames(first);
+  let samples = [];
+  for i in range(0, total) {
+    for clip in clips {
+      if (clip.sampleRate != first.sampleRate) {
+        error("audio: merge needs clips with the same sample rate");
+      }
+      if (int(clip.channels) != 1) {
+        error("audio: merge needs mono clips");
+      }
+      if (frames(clip) != total) {
+        error("audio: merge needs clips of the same length");
+      }
+      push(samples, clip.samples[i]);
+    }
+  }
+  return create(first.sampleRate, len(clips), samples);
 }

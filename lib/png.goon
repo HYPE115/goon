@@ -1,4 +1,5 @@
-// PNG encoding and decoding in pure GOON (8-bit, non-interlaced).
+// PNG encoding and decoding. Decoding uses the native platform codec (GDI+ on
+// Windows) when available and falls back to pure GOON (8-bit, non-interlaced).
 //
 //   let png = import("png");
 //   let pic = image.create(64, 64, [11, 12, 9]);
@@ -161,6 +162,12 @@ function _paeth(left, up, upperLeft) {
 }
 
 function decode(value) {
+  // Native codec (Windows GDI+) when available: instant on full-size images.
+  // Returns nil elsewhere, and the pure decoder below takes over.
+  let fast = imageDecode(value);
+  if (fast != nil) {
+    return {width: fast.width, height: fast.height, pixels: fast.pixels};
+  }
   let data = _bytes(value);
   if (len(data) < 8 or data[0] != 137 or data[1] != 80 or data[2] != 78 or data[3] != 71) {
     error("png: not PNG data");

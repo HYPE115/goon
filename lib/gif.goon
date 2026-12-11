@@ -1,0 +1,724 @@
+// GIF (87a/89a) decoding and encoding in pure GOON, including animation.
+//
+//   let gif = import("gif");
+//   let animation = gif.decode(readBytes("movie.gif"));
+//   print(animation.width, animation.height, len(animation.frames));
+//   for frame in animation.frames {
+//     print(frame.delay, frame.image.pixels[0]);
+//   }
+//
+//   writeFile("copy.gif", gif.encode(animation));
+//
+// Animations are {width, height, loop, frames}. Each frame is
+// {image: {width, height, pixels}, delay (hundredths of a second), disposal,
+// transparent (palette index or nil)}; pixels are [r, g, b, a] lists, the
+// same shape the image module uses. decode composes every frame onto the
+// canvas and applies the disposal methods (0-3), interlace and transparency.
+// encode builds one global palette (mean-split quantization when the frames
+// have more than 256 colors), reserves a transparent index when needed and
+// writes a GIF89a with the same frame delays and loop count.
+
+function _bytes(value) {
+  if (type(value) == "list") {
+    return value;
+  }
+  if (type(value) == "string") {
+    let out = [];
+    for i in range(0, len(value)) {
+      push(out, ord(value[i]));
+    }
+    return out;
+  }
+  error("gif: expected a string or a byte list");
+}
+
+function _ascii(text) {
+  let out = [];
+  for i in range(0, len(text)) {
+    push(out, ord(text[i]));
+  }
+  return out;
+}
+
+function _append(target, values) {
+  for value in values {
+    push(target, value);
+  }
+}
+
+function _u16(data, position) {
+  return data[position] + data[position + 1] * 256;
+}
+
+function _tag(data, position) {
+  let text = "";
+  for i in range(0, 3) {
+    text += chr(data[position + i]);
+  }
+  return text;
+}
+
+function _tableSize(packed) {
+  return pow(2, packed % 8 + 1);
+}
+
+function _readPalette(data, position, count) {
+  let palette = [];
+  for i in range(0, count) {
+    let offset = position + i * 3;
+    push(palette, [data[offset], data[offset + 1], data[offset + 2]]);
+  }
+  return palette;
+}
+
+// Concatenates the data sub-blocks starting at `position` and returns
+// {data, position} where position is just past the terminator.
+function _readSubBlocks(data, position) {
+  let payload = [];
+  while (position < len(data)) {
+    let length = data[position];
+    position += 1;
+    if (length == 0) {
+      break;
+    }
+    for i in range(0, length) {
+      if (position + i < len(data)) {
+        push(payload, data[position + i]);
+      }
+    }
+    position += length;
+  }
+  return {data: payload, position: position};
+}
+
+// ------------------------------- LZW codec ---------------------------------
+
+// Decodes GIF LZW data into at most `expected` color indices.
+function _lzwDecode(data, minCodeSize, expected) {
+  let clearCode = pow(2, minCodeSize);
+  let endCode = clearCode + 1;
+  let table = [];
+  for i in range(0, clearCode) {
+    push(table, [i]);
+  }
+  push(table, []);
+  push(table, []);
+  let codeSize = minCodeSize + 1;
+  let nextCode = endCode + 1;
+  let previous = nil;
+  let output = [];
+  let bitBuffer = 0;
+  let bitCount = 0;
+  let position = 0;
+  while (position < len(data)) {
+    bitBuffer += data[position] * pow(2, bitCount);
+    bitCount += 8;
+    position += 1;
+    while (bitCount >= codeSize) {
+      let span = pow(2, codeSize);
+      let code = bitBuffer % span;
+      bitBuffer = floor(bitBuffer / span);
+      bitCount -= codeSize;
+      if (code == clearCode) {
+        table = [];
+        for i in range(0, clearCode) {
+          push(table, [i]);
+        }
+        push(table, []);
+        push(table, []);
+        codeSize = minCodeSize + 1;
+        nextCode = endCode + 1;
+        previous = nil;
+      } else if (code == endCode) {
+        return output;
+      } else {
+        let entry = [];
+        if (code < nextCode) {
+          entry = table[code];
+        } else if (code == nextCode and previous != nil) {
+          // The "KwKwK" case: the code being defined by this very entry.
+          for value in previous {
+            push(entry, value);
+          }
+          push(entry, previous[0]);
+        } else {
+          error("gif: invalid LZW code " + str(code));
+        }
+        for value in entry {
+          push(output, value);
+        }
+        if (previous != nil and nextCode < 4096) {
+          let addition = [];
+          for value in previous {
+            push(addition, value);
+          }
+          push(addition, entry[0]);
+          push(table, addition);
+          nextCode += 1;
+          if (nextCode >= pow(2, codeSize) and codeSize < 12) {
+            codeSize += 1;
+          }
+        }
+        previous = entry;
+        if (len(output) >= expected) {
+          return output;
+        }
+      }
+    }
+  }
+  return output;
+}
+
+// Encodes color indices as GIF LZW data (a byte list, before sub-blocking).
+function _lzwEncode(indices, minCodeSize) {
+  let clearCode = pow(2, minCodeSize);
+  let endCode = clearCode + 1;
+  let dictionary = {};
+  let nextCode = endCode + 1;
+  let codeSize = minCodeSize + 1;
+  let bytes = [];
+  let bitBuffer = 0;
+  let bitCount = 0;
+
+  let emit = function(code) {
+    bitBuffer += code * pow(2, bitCount);
+    bitCount += codeSize;
+    while (bitCount >= 8) {
+      push(bytes, bitBuffer % 256);
+      bitBuffer = floor(bitBuffer / 256);
+      bitCount -= 8;
+    }
+  };
+
+  emit(clearCode);
+  if (len(indices) == 0) {
+    emit(endCode);
+  } else {
+    let prefix = indices[0];
+    for i in range(1, len(indices)) {
+      let symbol = indices[i];
+      let key = str(prefix) + "," + str(symbol);
+      if (has(dictionary, key)) {
+        prefix = dictionary[key];
+      } else {
+        emit(prefix);
+        if (nextCode < 4096) {
+          dictionary[key] = nextCode;
+          nextCode += 1;
+          // The decoder grows its table one code later than the encoder, so
+          // the encoder switches width only once the new code exceeds the
+          // current range (the classic GIF LZW off-by-one).
+          if (nextCode > pow(2, codeSize) and codeSize < 12) {
+            codeSize += 1;
+          }
+        } else {
+          emit(clearCode);
+          dictionary = {};
+          nextCode = endCode + 1;
+          codeSize = minCodeSize + 1;
+        }
+        prefix = symbol;
+      }
+    }
+    emit(prefix);
+    emit(endCode);
+  }
+  if (bitCount > 0) {
+    push(bytes, bitBuffer % 256);
+  }
+  return bytes;
+}
+
+// -------------------------- Frames and canvases ----------------------------
+
+function _canvas(width, height, color) {
+  let pixels = [];
+  for i in range(0, width * height) {
+    push(pixels, color);
+  }
+  return {width: width, height: height, pixels: pixels};
+}
+
+function _copyImage(picture) {
+  let pixels = [];
+  for pixel in picture.pixels {
+    if (type(pixel) == "list") {
+      let copy = [];
+      for channel in pixel {
+        push(copy, channel);
+      }
+      push(pixels, copy);
+    } else {
+      push(pixels, pixel);
+    }
+  }
+  return {width: picture.width, height: picture.height, pixels: pixels};
+}
+
+// Rows of an interlaced image in display order.
+function _interlacedRows(height) {
+  let rows = [];
+  for pass in [[0, 8], [4, 8], [2, 4], [1, 2]] {
+    for y in range(pass[0], height, pass[1]) {
+      push(rows, y);
+    }
+  }
+  return rows;
+}
+
+// Reorders interlaced indices into top-down rows.
+function _deinterlace(indices, width, height) {
+  let output = [];
+  for i in range(0, len(indices)) {
+    push(output, 0);
+  }
+  let rows = _interlacedRows(height);
+  for i in range(0, len(rows)) {
+    let sourceRow = i;
+    let targetRow = rows[i];
+    for x in range(0, width) {
+      let source = sourceRow * width + x;
+      if (source < len(indices)) {
+        output[targetRow * width + x] = indices[source];
+      }
+    }
+  }
+  return output;
+}
+
+// -------------------------------- decode -----------------------------------
+
+function decode(value) {
+  let data = _bytes(value);
+  if (len(data) < 13) {
+    error("gif: not enough data for a GIF");
+  }
+  if (_tag(data, 0) != "GIF") {
+    error("gif: not GIF data");
+  }
+  let width = _u16(data, 6);
+  let height = _u16(data, 8);
+  let packed = data[10];
+  let position = 13;
+  let globalPalette = [];
+  if (packed >= 128) {
+    let count = _tableSize(packed);
+    globalPalette = _readPalette(data, position, count);
+    position += count * 3;
+  }
+
+  let canvas = _canvas(width, height, [0, 0, 0, 0]);
+  let frames = [];
+  let loop = nil;
+  let delay = 0;
+  let disposal = 0;
+  let transparent = nil;
+
+  while (position < len(data)) {
+    let marker = data[position];
+    position += 1;
+    if (marker == 59) {
+      break;
+    }
+    if (marker == 33) {
+      if (position >= len(data)) {
+        break;
+      }
+      let label = data[position];
+      position += 1;
+      let block = _readSubBlocks(data, position);
+      position = block.position;
+      let payload = block.data;
+      if (label == 249 and len(payload) >= 4) {
+        let flags = payload[0];
+        disposal = floor(flags / 4) % 8;
+        if (flags % 2 == 1) {
+          transparent = payload[3];
+        } else {
+          transparent = nil;
+        }
+        delay = payload[1] + payload[2] * 256;
+      } else if (label == 255 and len(payload) >= 14) {
+        // Application extension: NETSCAPE2.0 carries the loop count.
+        if (payload[11] == 1) {
+          loop = payload[12] + payload[13] * 256;
+        }
+      }
+      continue;
+    }
+    if (marker != 44) {
+      break;
+    }
+
+    // Image descriptor.
+    let left = _u16(data, position);
+    let top = _u16(data, position + 2);
+    let frameWidth = _u16(data, position + 4);
+    let frameHeight = _u16(data, position + 6);
+    let framePacked = data[position + 8];
+    position += 9;
+    let palette = globalPalette;
+    if (framePacked >= 128) {
+      let count = _tableSize(framePacked);
+      palette = _readPalette(data, position, count);
+      position += count * 3;
+    }
+    let interlaced = floor(framePacked / 64) % 2 == 1;
+    if (position >= len(data)) {
+      break;
+    }
+    let minCodeSize = data[position];
+    position += 1;
+    let block = _readSubBlocks(data, position);
+    position = block.position;
+    let indices = _lzwDecode(block.data, minCodeSize, frameWidth * frameHeight);
+    if (interlaced) {
+      indices = _deinterlace(indices, frameWidth, frameHeight);
+    }
+
+    let before = nil;
+    if (disposal == 3) {
+      before = _copyImage(canvas);
+    }
+
+    for y in range(0, frameHeight) {
+      for x in range(0, frameWidth) {
+        let index = y * frameWidth + x;
+        if (index >= len(indices)) {
+          continue;
+        }
+        let colorIndex = indices[index];
+        if (transparent != nil and colorIndex == transparent) {
+          continue;
+        }
+        if (colorIndex >= len(palette)) {
+          continue;
+        }
+        let px = left + x;
+        let py = top + y;
+        if (px < 0 or py < 0 or px >= width or py >= height) {
+          continue;
+        }
+        let color = palette[colorIndex];
+        canvas.pixels[py * width + px] = [color[0], color[1], color[2], 255];
+      }
+    }
+
+    push(frames, {
+      image: _copyImage(canvas),
+      delay: delay,
+      disposal: disposal,
+      transparent: transparent
+    });
+
+    // Prepare the canvas for the next frame.
+    if (disposal == 2) {
+      for y in range(0, frameHeight) {
+        for x in range(0, frameWidth) {
+          let px = left + x;
+          let py = top + y;
+          if (px >= 0 and py >= 0 and px < width and py < height) {
+            canvas.pixels[py * width + px] = [0, 0, 0, 0];
+          }
+        }
+      }
+    } else if (disposal == 3 and before != nil) {
+      canvas = before;
+    }
+    delay = 0;
+    disposal = 0;
+    transparent = nil;
+  }
+
+  return {width: width, height: height, loop: loop, frames: frames};
+}
+
+// -------------------------------- encode -----------------------------------
+
+function _colorKey(color) {
+  return str(color[0]) + "," + str(color[1]) + "," + str(color[2]);
+}
+
+function _opaque(pixel) {
+  if (type(pixel) != "list") {
+    return true;
+  }
+  if (len(pixel) < 4) {
+    return true;
+  }
+  return pixel[3] >= 128;
+}
+
+// Collects the distinct opaque colors of every frame, in first-seen order.
+function _uniqueColors(animation) {
+  let seen = {};
+  let colors = [];
+  for frame in animation.frames {
+    for pixel in frame.image.pixels {
+      if (not _opaque(pixel)) {
+        continue;
+      }
+      let key = _colorKey(pixel);
+      if (not has(seen, key)) {
+        seen[key] = true;
+        push(colors, [pixel[0], pixel[1], pixel[2]]);
+      }
+    }
+  }
+  if (len(colors) == 0) {
+    push(colors, [0, 0, 0]);
+  }
+  return colors;
+}
+
+// Mean-split quantization: repeatedly splits the box with the widest channel
+// range until there are `limit` boxes, then averages each box.
+function _quantize(colors, limit) {
+  let boxes = [{colors: colors}];
+  while (len(boxes) < limit) {
+    let best = -1;
+    let bestRange = 0;
+    for i in range(0, len(boxes)) {
+      if (len(boxes[i].colors) < 2) {
+        continue;
+      }
+      let span = _range(boxes[i].colors);
+      if (span.range > bestRange) {
+        bestRange = span.range;
+        best = i;
+      }
+    }
+    if (best < 0) {
+      break;
+    }
+    let box = boxes[best];
+    let span = _range(box.colors);
+    let left = [];
+    let right = [];
+    let midpoint = (span.minimum + span.maximum) / 2;
+    for color in box.colors {
+      if (color[span.channel] <= midpoint) {
+        push(left, color);
+      } else {
+        push(right, color);
+      }
+    }
+    if (len(left) == 0 or len(right) == 0) {
+      break;
+    }
+    boxes[best] = {colors: left};
+    push(boxes, {colors: right});
+  }
+  let palette = [];
+  for box in boxes {
+    let sums = [0, 0, 0];
+    for color in box.colors {
+      for channel in range(0, 3) {
+        sums[channel] += color[channel];
+      }
+    }
+    push(palette, [
+      round(sums[0] / len(box.colors)),
+      round(sums[1] / len(box.colors)),
+      round(sums[2] / len(box.colors))
+    ]);
+  }
+  return palette;
+}
+
+function _range(colors) {
+  let minimum = [255, 255, 255];
+  let maximum = [0, 0, 0];
+  for color in colors {
+    for channel in range(0, 3) {
+      if (color[channel] < minimum[channel]) {
+        minimum[channel] = color[channel];
+      }
+      if (color[channel] > maximum[channel]) {
+        maximum[channel] = color[channel];
+      }
+    }
+  }
+  let bestChannel = 0;
+  let bestRange = -1;
+  for channel in range(0, 3) {
+    let span = maximum[channel] - minimum[channel];
+    if (span > bestRange) {
+      bestRange = span;
+      bestChannel = channel;
+    }
+  }
+  return {
+    channel: bestChannel,
+    range: bestRange,
+    minimum: minimum[bestChannel],
+    maximum: maximum[bestChannel]
+  };
+}
+
+function _nearest(palette, color, cache) {
+  let key = _colorKey(color);
+  if (has(cache, key)) {
+    return cache[key];
+  }
+  let best = 0;
+  let bestDistance = -1;
+  for i in range(0, len(palette)) {
+    let dr = palette[i][0] - color[0];
+    let dg = palette[i][1] - color[1];
+    let db = palette[i][2] - color[2];
+    let distance = dr * dr + dg * dg + db * db;
+    if (bestDistance < 0 or distance < bestDistance) {
+      bestDistance = distance;
+      best = i;
+    }
+  }
+  cache[key] = best;
+  return best;
+}
+
+function _bitsFor(size) {
+  let bits = 1;
+  while (pow(2, bits) < size and bits < 8) {
+    bits += 1;
+  }
+  if (bits < 2) {
+    bits = 2;
+  }
+  return bits;
+}
+
+function encode(animation) {
+  if (animation == nil or type(animation) != "map") {
+    error("gif: encode expects an animation");
+  }
+  if (len(animation.frames) == 0) {
+    error("gif: encode needs at least one frame");
+  }
+  let width = animation.width;
+  let height = animation.height;
+
+  let wantsTransparency = false;
+  for frame in animation.frames {
+    for pixel in frame.image.pixels {
+      if (not _opaque(pixel)) {
+        wantsTransparency = true;
+      }
+    }
+  }
+
+  let colors = _uniqueColors(animation);
+  let limit = 256;
+  if (wantsTransparency) {
+    limit = 255;
+  }
+  let palette = _quantize(colors, limit);
+  let transparentIndex = -1;
+  if (wantsTransparency) {
+    transparentIndex = len(palette);
+  }
+  let tableSize = 2;
+  while (tableSize < len(palette) + 1 and tableSize < 256) {
+    tableSize *= 2;
+  }
+  if (not wantsTransparency and tableSize < len(palette)) {
+    tableSize *= 2;
+  }
+  if (tableSize > 256) {
+    tableSize = 256;
+  }
+  // The color table size and the LZW minimum code size are separate fields:
+  // the table is 2^(bits) entries, the code size is at least 2.
+  let tableBits = 1;
+  while (pow(2, tableBits) < tableSize) {
+    tableBits += 1;
+  }
+  let minCodeSize = _bitsFor(tableSize);
+
+  let output = [];
+  _append(output, _ascii("GIF89a"));
+  push(output, width % 256);
+  push(output, floor(width / 256) % 256);
+  push(output, height % 256);
+  push(output, floor(height / 256) % 256);
+  push(output, 128 + 112 + (tableBits - 1));
+  push(output, 0); // background color index
+  push(output, 0); // pixel aspect ratio
+  for i in range(0, tableSize) {
+    if (i < len(palette)) {
+      for channel in palette[i] {
+        push(output, channel);
+      }
+    } else {
+      push(output, 0);
+      push(output, 0);
+      push(output, 0);
+    }
+  }
+
+  if (animation.loop != nil) {
+    push(output, 33);
+    push(output, 255);
+    push(output, 11);
+    _append(output, _ascii("NETSCAPE2.0"));
+    push(output, 3);
+    push(output, 1);
+    push(output, animation.loop % 256);
+    push(output, floor(animation.loop / 256) % 256);
+    push(output, 0);
+  }
+
+  let cache = {};
+  for frame in animation.frames {
+    let delay = 10;
+    if (has(frame, "delay")) {
+      delay = frame.delay;
+    }
+    let transparentFlag = 0;
+    if (transparentIndex >= 0) {
+      transparentFlag = 1;
+    }
+    push(output, 33);
+    push(output, 249);
+    push(output, 4);
+    push(output, 4 + transparentFlag); // disposal 1 (keep), maybe transparent
+    push(output, delay % 256);
+    push(output, floor(delay / 256) % 256);
+    if (transparentIndex >= 0) {
+      push(output, transparentIndex);
+    } else {
+      push(output, 0);
+    }
+    push(output, 0);
+
+    push(output, 44);
+    for value in [0, 0, width, height] {
+      push(output, value % 256);
+      push(output, floor(value / 256) % 256);
+    }
+    push(output, 0); // no local color table, not interlaced
+    push(output, minCodeSize);
+
+    let indices = [];
+    for pixel in frame.image.pixels {
+      if (not _opaque(pixel) and transparentIndex >= 0) {
+        push(indices, transparentIndex);
+      } else {
+        push(indices, _nearest(palette, pixel, cache));
+      }
+    }
+    let compressed = _lzwEncode(indices, minCodeSize);
+    let position = 0;
+    while (position < len(compressed)) {
+      let length = min(255, len(compressed) - position);
+      push(output, length);
+      for i in range(0, length) {
+        push(output, compressed[position + i]);
+      }
+      position += length;
+    }
+    push(output, 0);
+  }
+  push(output, 59);
+  return output;
+}
